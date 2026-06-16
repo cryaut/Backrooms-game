@@ -1,0 +1,6 @@
+{
+  "name": "Design & Preproduction Hub - Liminal Terror Game",
+  "description": "Preproduction document and interactive prototyping platform for an original liminal space horror 3D game design as requested.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
