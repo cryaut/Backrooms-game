@@ -1795,7 +1795,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
   }, [gameState]);
 
   // -------------------------------------------------------------
-  // MOTOR DE RAYCASTING 2.5D REAL (Fase 2 de Presentación)
+      // VI. RENDERIZACIÓN 3D AVANZADA (Engine Refactored)
   // -------------------------------------------------------------
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1807,7 +1807,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
     
     const renderSceneLoop = () => {
       totalFrames++;
-      
+
       // I. FISICA Y MOVIMIENTO DE JUGADOR (Con cabeceo de cámara para realismo)
       if (gameState === 'PLAYING' && !isPaused && !activeNoteText) {
         const isRunning = keysPressed.current['shift'];
@@ -2271,25 +2271,42 @@ public class BiosensorVisualPerception : MonoBehaviour {
       }
 
       const fov = Math.PI / 3; 
-      const columns = Math.min(240, Math.floor(w / 4.5)); // Rayos ópticos optimizados
+      const columns = Math.min(240, Math.floor(w / 4.5));
       const halfFov = fov / 2;
       const rayStep = fov / columns;
 
       const distToEnemyGlobal = Math.sqrt(Math.pow(playerX.current - enemyX.current, 2) + Math.pow(playerY.current - enemyY.current, 2));
       const glitchIntensity = Math.max(0, 1 - (distToEnemyGlobal / 5.2));
 
-      // Guardar buffers de profundidad para renderizar sprites 2.5D detrás/delante de paredes
+      // Buffer de profundidad y Cola de Renderizado Unificada
       const depthBuffer: number[] = new Array(columns);
+      const renderQueue: { depth: number; render: () => void }[] = [];
+
+      // Helper de Proyección 3D Global optimizado
+      const project3D = (wx: number, wy: number, wz: number) => {
+        const dx = wx - playerX.current;
+        const dy = wy - playerY.current;
+        let angle = Math.atan2(dy, dx);
+        let diff = angle - playerAngle.current;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        const correctedD = d * Math.cos(diff);
+        if (correctedD <= 0.1) return null;
+
+        const screenX = (w / 2) + Math.tan(diff) * (w / 1.45);
+        const verticalBob = Math.sin(movementOscillation.current) * 4;
+        const screenY = (h / 2) + verticalBob + (wz * (h / correctedD));
+        return { x: screenX, y: screenY, depth: correctedD, diff };
+      };
 
       for (let i = 0; i < columns; i++) {
-        // Rotar levemente el ángulo si hay interferencia espectral
         const rawRayAngle = playerAngle.current - halfFov + i * rayStep;
         const rayAngle = rawRayAngle + (glitchIntensity > 0.25 ? (Math.random() - 0.5) * glitchIntensity * 0.04 : 0);
         
         let distanceToWall = 0;
         let hitWall = false;
         let wallType = 1;
-
         const cosRay = Math.cos(rayAngle);
         const sinRay = Math.sin(rayAngle);
 
@@ -2297,7 +2314,6 @@ public class BiosensorVisualPerception : MonoBehaviour {
           distanceToWall += 0.06;
           const checkX = Math.floor(playerX.current + cosRay * distanceToWall);
           const checkY = Math.floor(playerY.current + sinRay * distanceToWall);
-
           if (checkX < 0 || checkX >= 100 || checkY < 0 || checkY >= 100) {
             hitWall = true;
             distanceToWall = 18;
@@ -2312,316 +2328,206 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
         const rawDistance = distanceToWall * Math.cos(rayAngle - playerAngle.current);
         const correctedDistance = rawDistance || 0.01;
-        depthBuffer[i] = correctedDistance; // Guardar en buffer
+        depthBuffer[i] = correctedDistance;
 
-        // Cabeceo de cámara (Head bobbing) aplicado en el renderizado asistido
         const verticalBob = Math.sin(movementOscillation.current) * 4;
         const wallHeight = Math.min(h * 0.98, (h / correctedDistance));
         const colWidth = w / columns;
         const colX = i * colWidth;
         const colY = (h - wallHeight) / 2 + verticalBob;
 
-        // Paleta de color base según tipo de sector (Detalle e identidad visual del mundo)
-        let rBase = 168;
-        let gBase = 152;
-        let bBase = 86; // Oficinas yeso de color amarillo envejecido, bien definido y cálido
-        
-        if (wallType === 2) {
-          rBase = 115; gBase = 108; bBase = 85; // Cemento sismológico con pátina de polvo amarillo
-        } else if (wallType === 3) {
-          rBase = 122; gBase = 105; bBase = 58; // Oficinas húmedas y oscurecidas
-        } else if (wallType === 4) {
-          rBase = 42;  gBase = 112; bBase = 118; // Poolrooms azulejos cinaes
-        } else if (wallType === 5) {
-          rBase = 22;  gBase = 138; bBase = 158; // Poolrooms columnas de azulejo turquesa denso
-        }
+        let rBase = 168, gBase = 152, bBase = 86;
+        if (wallType === 2) { rBase = 115; gBase = 108; bBase = 85; }
+        else if (wallType === 3) { rBase = 122; gBase = 105; bBase = 58; }
+        else if (wallType === 4) { rBase = 42;  gBase = 112; bBase = 118; }
+        else if (wallType === 5) { rBase = 22;  gBase = 138; bBase = 158; }
 
-        // Acumulación de luz física proveniente de los focos puntuales visibles reales
         let wallLight = 0;
         const hitX = playerX.current + cosRay * distanceToWall;
         const hitY = playerY.current + sinRay * distanceToWall;
-
         activeLightsNearPlayer.current.forEach((light) => {
           const dx = light.x + 0.5 - hitX;
           const dy = light.y + 0.5 - hitY;
           const distSq = dx * dx + dy * dy;
-          const dist = Math.sqrt(distSq);
-          
-          if (dist < 8.0) {
-            // Atenuación de luz física cuadrática realista
-            const falloff = 1.0 / (1.0 + 0.3 * dist + 0.22 * distSq);
+          if (distSq < 64) {
+            const falloff = 1.0 / (1.0 + 0.3 * Math.sqrt(distSq) + 0.22 * distSq);
             wallLight += light.intensity * falloff;
           }
         });
 
-        // Iluminación focal direccional por la linterna de mano (con disminución de pila)
-        const flashlightEff = isFlashlightOn 
-          ? Math.max(0.0, (1.25 - (correctedDistance / (9.2 * (flashlightCharge.current / 100))))) 
-          : 0.0;
-        
-        // Luminiscencia pasiva mínima para que el usuario no quede completamente ciego en zonas sin luz
-        const passiveGlow = 0.12; // Se incrementa para sostener el fondo mostaza-ocre húmedo visible
+        const flashlightEff = isFlashlightOn ? Math.max(0.0, (1.25 - (correctedDistance / (9.2 * (flashlightCharge.current / 100))))) : 0.0;
+        const totalIntensity = Math.min(1.5, Math.max(0.18, 0.12 + flashlightEff + wallLight));
 
-        // Sumatoria de iluminación coherente final de la pared
-        const totalIntensity = Math.min(1.5, Math.max(0.18, passiveGlow + flashlightEff + wallLight));
-
-        // Textura procedural lineal mediante raycasting (Zócalo, franjas, suciedad)
-        let finalR = rBase * totalIntensity;
-        let finalG = gBase * totalIntensity;
-        let finalB = bBase * totalIntensity;
-
-        // Dibujar pared sólida
-        ctx.fillStyle = `rgb(${Math.floor(finalR)}, ${Math.floor(finalG)}, ${Math.floor(finalB)})`;
+        ctx.fillStyle = `rgb(${Math.floor(rBase * totalIntensity)}, ${Math.floor(gBase * totalIntensity)}, ${Math.floor(bBase * totalIntensity)})`;
         ctx.fillRect(colX, colY, colWidth + 1.2, wallHeight);
 
-        // Diseñar marcas sutiles de tiza de ASINC en paredes de oficinas (Sector 1)
-        if (wallType === 1 && Math.sin(colX * 0.03 + currentSeed) > 0.88) {
-          ctx.fillStyle = `rgba(234, 179, 8, ${0.45 * totalIntensity})`;
-          ctx.fillRect(colX, colY + wallHeight * 0.42, colWidth + 1.2, wallHeight * 0.14);
-        }
-
-        // Añadir detalle de zócalo base en paredes de oficina (tipo 1 y 3)
+        // MOLDURAS Y ZÓCALOS 3D
         if (wallType === 1 || wallType === 3) {
-          ctx.fillStyle = `rgb(${Math.floor(finalR * 0.42)}, ${Math.floor(finalG * 0.32)}, ${Math.floor(finalB * 0.28)})`;
+          ctx.fillStyle = `rgb(${Math.floor(rBase * 0.4 * totalIntensity)}, ${Math.floor(gBase * 0.3 * totalIntensity)}, ${Math.floor(bBase * 0.2 * totalIntensity)})`;
           ctx.fillRect(colX, colY + wallHeight * 0.88, colWidth + 1.2, wallHeight * 0.12);
+          ctx.fillStyle = `rgba(0,0,0,${0.2 * totalIntensity})`;
+          ctx.fillRect(colX, colY + wallHeight * 0.88, colWidth + 1.2, 1.5);
+
+          ctx.fillStyle = `rgba(0,0,0,${0.15 * totalIntensity})`;
+          ctx.fillRect(colX, colY, colWidth + 1.2, wallHeight * 0.03);
         }
 
-        // Añadir textura de azulejos en Poolrooms (tipo 4 y 5)
         if (wallType === 4 || wallType === 5) {
           ctx.fillStyle = `rgba(255, 255, 255, ${0.16 * totalIntensity})`;
-          // Divisiones horizontales y verticales de losetas esmaltadas
-          ctx.fillRect(colX, colY + wallHeight * 0.5, colWidth + 1.2, Math.max(1, wallHeight * 0.025));
-          ctx.fillRect(colX, colY + wallHeight * 0.25, colWidth + 1.2, Math.max(1, wallHeight * 0.025));
-          ctx.fillRect(colX, colY + wallHeight * 0.75, colWidth + 1.2, Math.max(1, wallHeight * 0.025));
+          ctx.fillRect(colX, colY + wallHeight * 0.5, colWidth + 1.2, Math.max(1, wallHeight * 0.02));
+          ctx.fillRect(colX, colY + wallHeight * 0.25, colWidth + 1.2, Math.max(1, wallHeight * 0.02));
         }
 
-        // --- DIBUJAR SUELO CON REFLEJOS LÍQUIDOS EN LAS POOLROOMS (Sector 4) ---
         const floorYStart = colY + wallHeight;
-        if (floorYStart < h) {
-          if (currentWorld === 'POOLROOMS') { // Sector Poolrooms: Suelo de agua reflectante incondicional
-            const waveReflection = Math.sin(totalFrames * 0.06 + colX * 0.15) * 14;
-            const refR = Math.max(12, 18 * totalIntensity + waveReflection * 0.4);
-            const refG = Math.max(50, 72 * totalIntensity + waveReflection * 0.7);
-            const refB = Math.max(55, 88 * totalIntensity + waveReflection);
-            
-            ctx.fillStyle = `rgb(${Math.floor(Math.min(255, refR))}, ${Math.floor(Math.min(255, refG))}, ${Math.floor(Math.min(255, refB))})`;
-            ctx.fillRect(colX, floorYStart, colWidth + 1.2, h - floorYStart);
-          } else {
-            // Oficinas: El suelo es una moqueta/alfombra 100% mate e industrial.
-            // Para evitar franjas verticales extrañas que simulan reflejos (las cuales se ven incorrectas),
-            // dejamos que se muestre el gradiente plano del fondo ("floorGrad") sin sobrescribirlo con columnas.
-            // Esto garantiza una textura mate, homogénea y realista (idéntica a la fidelidad del techo).
-          }
+        if (floorYStart < h && currentWorld === 'POOLROOMS') {
+          const waveReflection = Math.sin(totalFrames * 0.06 + colX * 0.15) * 14;
+          ctx.fillStyle = `rgb(${Math.floor(Math.min(255, 12 * totalIntensity + waveReflection * 0.4))}, ${Math.floor(Math.min(255, 50 * totalIntensity + waveReflection * 0.7))}, ${Math.floor(Math.min(255, 55 * totalIntensity + waveReflection))})`;
+          ctx.fillRect(colX, floorYStart, colWidth + 1.2, h - floorYStart);
         }
       }
 
       // -------------------------------------------------------------
-      // VII. RENDER DE INTERACTIVOS 2.5D (Notas y disyuntores mecánicos)
+      // VII. RENDER DE ELEMENTOS DINÁMICOS (Procesamiento de Cola)
       // -------------------------------------------------------------
       itemsInteractivos.current.forEach(item => {
         if (item.type === 'NOTA' && item.collected) return;
         if (item.type === 'SWITCH' && repairedBreakers.includes(item.id)) return;
 
-        const dx = item.x - playerX.current;
-        const dy = item.y - playerY.current;
-        let itemAngle = Math.atan2(dy, dx);
-        let diffAngle = itemAngle - playerAngle.current;
+        const proj = project3D(item.x, item.y, 0.28);
+        if (!proj) return;
 
-        while (diffAngle < -Math.PI) diffAngle += Math.PI * 2;
-        while (diffAngle > Math.PI) diffAngle -= Math.PI * 2;
+        // Oclusión por paredes
+        const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
+        if (colIdx < 0 || colIdx >= columns || proj.depth > depthBuffer[colIdx]) return;
 
-        const distanceToItem = Math.sqrt(dx * dx + dy * dy);
+        const itemBrightness = Math.max(0.05, 1.1 - proj.depth / 6) * ambientLightLevel.current;
+        const size = Math.min(h, h / proj.depth) * 0.38;
 
-        // Dibujar si está dentro del campo de visión y no está ocluido por una pared cercana
-        if (Math.abs(diffAngle) < fov / 1.35 && distanceToItem < 12) {
-          const colIdx = Math.floor(((diffAngle + halfFov) / fov) * columns);
-          if (colIdx >= 0 && colIdx < columns && distanceToItem < depthBuffer[colIdx]) {
-            const verticalBob = Math.sin(movementOscillation.current) * 4;
-            const size = Math.min(h, h / (distanceToItem || 0.01)) * 0.38;
-            const itemScreenX = (w / 2) + Math.tan(diffAngle) * (w / 1.45) - (size / 2);
-            const itemScreenY = (h - size) / 2 + verticalBob + (h / (distanceToItem || 0.01)) * 0.28;
-
-            const itemBrightness = Math.max(0.05, 1.1 - distanceToItem / 6) * ambientLightLevel.current;
-
+        renderQueue.push({
+          depth: proj.depth,
+          render: () => {
             if (item.type === 'NOTA') {
-              // Dibujar Carpeta Médica Ámbar con etiqueta
-              ctx.fillStyle = `rgba(217, 119, 6, ${itemBrightness})`;
-              ctx.fillRect(itemScreenX, itemScreenY, size * 1.25, size * 0.85);
-
-              ctx.fillStyle = `rgba(255, 255, 255, ${0.8 * itemBrightness})`;
-              ctx.fillRect(itemScreenX + size * 0.15, itemScreenY + size * 0.15, size * 0.15, size * 0.25); // Etiqueta blanca
+              // PROP: CLIPBOARD 3D (Portapapeles volumétrico)
+              const thickness = 0.05;
+              const p0 = project3D(item.x - 0.2, item.y - 0.25, 0.5);
+              const p1 = project3D(item.x + 0.2, item.y - 0.25, 0.5);
+              const p2 = project3D(item.x + 0.2, item.y + 0.25, 0.5);
+              const p3 = project3D(item.x - 0.2, item.y + 0.25, 0.5);
               
-              ctx.lineWidth = 1;
-              ctx.strokeStyle = `rgba(180, 83, 9, ${itemBrightness})`;
-              ctx.strokeRect(itemScreenX, itemScreenY, size * 1.25, size * 0.85);
+              if (p0 && p1 && p2 && p3) {
+                ctx.fillStyle = `rgba(120, 80, 40, ${itemBrightness})`; // Madera
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y);
+                ctx.fill();
+                // Papel
+                ctx.fillStyle = `rgba(240, 240, 230, ${itemBrightness})`;
+                const i = 0.05;
+                const q0 = project3D(item.x - 0.15, item.y - 0.2, 0.49);
+                const q1 = project3D(item.x + 0.15, item.y - 0.2, 0.49);
+                const q2 = project3D(item.x + 0.15, item.y + 0.2, 0.49);
+                const q3 = project3D(item.x - 0.15, item.y + 0.2, 0.49);
+                if (q0 && q1 && q2 && q3) {
+                  ctx.beginPath();
+                  ctx.moveTo(q0.x, q0.y); ctx.lineTo(q1.x, q1.y); ctx.lineTo(q2.x, q2.y); ctx.lineTo(q3.x, q3.y);
+                  ctx.fill();
+                }
+              }
             } else if (item.type === 'SWITCH') {
-              // Dibujar caja de disyuntor metálica con LED brillante de corriente
-              ctx.fillStyle = `rgba(63, 63, 70, ${itemBrightness})`;
-              ctx.fillRect(itemScreenX, itemScreenY, size * 0.8, size * 1.1);
+              // PROP: JUNCTION BOX 3D (Caja de conexiones con palanca)
+              const wallDir = 1; // Simplificado para prototipo
+              const b0 = project3D(item.x - 0.15, item.y, -0.1);
+              const b1 = project3D(item.x + 0.15, item.y, -0.1);
+              const b2 = project3D(item.x + 0.15, item.y, 0.2);
+              const b3 = project3D(item.x - 0.15, item.y, 0.2);
 
-              // LED parpadeante verde/rojo
-              const pulseLed = (totalFrames % 30 < 15);
-              ctx.fillStyle = pulseLed ? `rgba(34, 197, 94, ${itemBrightness * 1.3})` : `rgba(239, 68, 68, ${itemBrightness * 1.3})`;
-              ctx.beginPath();
-              ctx.arc(itemScreenX + size * 0.4, itemScreenY + size * 0.3, size * 0.1, 0, Math.PI * 2);
-              ctx.fill();
-
-              ctx.fillStyle = `rgba(251, 191, 36, ${itemBrightness})`;
-              ctx.fillRect(itemScreenX + size * 0.35, itemScreenY + size * 0.6, size * 0.1, size * 0.3); // Palanca
+              if (b0 && b1 && b2 && b3) {
+                ctx.fillStyle = `rgba(80, 80, 85, ${itemBrightness})`;
+                ctx.beginPath();
+                ctx.moveTo(b0.x, b0.y); ctx.lineTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y); ctx.lineTo(b3.x, b3.y);
+                ctx.fill();
+                // LED
+                const pulseLed = (totalFrames % 30 < 15);
+                ctx.fillStyle = pulseLed ? `rgba(34, 197, 94, ${itemBrightness * 1.3})` : `rgba(239, 68, 68, ${itemBrightness * 1.3})`;
+                const led = project3D(item.x, item.y, 0.05);
+                if (led) {
+                  ctx.beginPath(); ctx.arc(led.x, led.y, size * 0.1, 0, Math.PI * 2); ctx.fill();
+                }
+              }
             } else if (item.type === 'EXIT_PORTAL') {
-              // Dibujar Portal de Luz Azul Fosforescente de Extracción Sismográfica
-              ctx.lineWidth = 2.5;
-              ctx.strokeStyle = `rgba(56, 189, 248, ${itemBrightness})`;
-              ctx.beginPath();
-              const radiusPhase = size * 0.5 * (1 + Math.sin(totalFrames * 0.12) * 0.12);
-              ctx.arc(itemScreenX + size * 0.4, itemScreenY + size * 0.5, radiusPhase, 0, Math.PI * 2);
-              ctx.stroke();
+              // PROP: RECESSED FRAME (Marco empotrado con profundidad)
+              const p0 = project3D(item.x - 0.6, item.y, -0.8);
+              const p1 = project3D(item.x + 0.6, item.y, -0.8);
+              const p2 = project3D(item.x + 0.6, item.y, 0.8);
+              const p3 = project3D(item.x - 0.6, item.y, 0.8);
 
-              const gradient = ctx.createRadialGradient(
-                itemScreenX + size * 0.4, itemScreenY + size * 0.5, size * 0.08,
-                itemScreenX + size * 0.4, itemScreenY + size * 0.5, radiusPhase
-              );
-              gradient.addColorStop(0, `rgba(255, 255, 255, ${itemBrightness})`);
-              gradient.addColorStop(0.4, `rgba(56, 189, 248, ${0.7 * itemBrightness})`);
-              gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-              ctx.fillStyle = gradient;
-              ctx.beginPath();
-              ctx.arc(itemScreenX + size * 0.4, itemScreenY + size * 0.5, radiusPhase, 0, Math.PI * 2);
-              ctx.fill();
+              if (p0 && p1 && p2 && p3) {
+                ctx.strokeStyle = `rgba(56, 189, 248, ${itemBrightness})`;
+                ctx.lineWidth = 4;
+                ctx.strokeRect(Math.min(p0.x,p3.x), Math.min(p0.y,p1.y), Math.abs(p1.x-p0.x), Math.abs(p2.y-p1.y));
+                // Brillo interno
+                const gr = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size * 1.5);
+                gr.addColorStop(0, `rgba(56, 189, 248, ${0.4 * itemBrightness})`);
+                gr.addColorStop(1, 'transparent');
+                ctx.fillStyle = gr;
+                ctx.fillRect(proj.x - size * 2, proj.y - size * 2, size * 4, size * 4);
+              }
             } else if (item.type === 'DECORATION') {
-              // DETECTAR ARCHETIPOS DECORATIVOS: SI ES HUECO/AGUJERO O PROBABLE PROP 3D VOLUMÉTRICO
               const nameLower = (item.name || '').toLowerCase();
               const isHole = item.char === '🕳️' || nameLower.includes('agujero') || nameLower.includes('fosa') || nameLower.includes('abismo') || nameLower.includes('vacío');
-              
               const itemColor = item.color || '#fbbf24';
               const brightness = itemBrightness * 1.25;
 
-              // Definir función interna de proyección local 3D para este objeto
-              const project3D = (lx: number, ly: number, lz: number) => {
-                // lx, ly son coordenadas relativas al centro del objeto (item.x, item.y)
-                // lz es la altura (vertical). wz = 0.5 es plano de suelo, wz = -0.5 es techo.
-                const wx = item.x + lx;
-                const wy = item.y + ly;
-                
-                const dxLocal = wx - playerX.current;
-                const dyLocal = wy - playerY.current;
-                
-                let localAngle = Math.atan2(dyLocal, dxLocal);
-                let diff = localAngle - playerAngle.current;
-                while (diff < -Math.PI) diff += Math.PI * 2;
-                while (diff > Math.PI) diff -= Math.PI * 2;
-                
-                const d = Math.sqrt(dxLocal * dxLocal + dyLocal * dyLocal);
-                const correctedD = d * Math.cos(diff);
-                if (correctedD <= 0.05) return null;
-                
-                const screenX = (w / 2) + Math.tan(diff) * (w / 1.45);
-                const screenY = (h / 2) + verticalBob + (lz * (h / correctedD));
-                
-                return { x: screenX, y: screenY, depth: correctedD };
-              };
-
               if (isHole) {
                 // ==========================================
-                // ABISMO / AGUJERO RETRO-TRIDIMENSIONAL SÓLIDO
+                // ABISMO IRREGULAR 12-VÉRTICES (GEOMETRÍA REAL)
                 // ==========================================
                 ctx.save();
-                
-                // 1. Rim exterior del agujero en el piso (wz = 0.5)
-                const r0 = project3D(-0.45, -0.45, 0.5);
-                const r1 = project3D(0.45, -0.45, 0.5);
-                const r2 = project3D(0.45, 0.45, 0.5);
-                const r3 = project3D(-0.45, 0.45, 0.5);
+                const vCount = 12;
+                const rimVerts: any[] = [];
+                const depthVerts: any[] = [];
+                let allProj = true;
 
-                // 2. Fondo de la fosa en el abismo profundo (wz = 2.4)
-                const b0 = project3D(-0.32, -0.32, 2.4);
-                const b1 = project3D(0.32, -0.32, 2.4);
-                const b2 = project3D(0.32, 0.32, 2.4);
-                const b3 = project3D(-0.32, 0.32, 2.4);
+                for (let v = 0; v < vCount; v++) {
+                  const ang = (v / vCount) * Math.PI * 2;
+                  const noise = 0.35 + Math.sin(ang * 3 + item.x) * 0.1;
+                  const rv = project3D(item.x + Math.cos(ang) * noise, item.y + Math.sin(ang) * noise, 0.5);
+                  const dv = project3D(item.x + Math.cos(ang) * noise * 0.7, item.y + Math.sin(ang) * noise * 0.7, 2.5);
+                  if (!rv || !dv) { allProj = false; break; }
+                  rimVerts.push(rv);
+                  depthVerts.push(dv);
+                }
 
-                if (r0 && r1 && r2 && r3) {
-                  // Dibujar contorno del hueco plano sobre el suelo
-                  ctx.fillStyle = 'rgba(10, 8, 4, 0.95)';
+                if (allProj) {
+                  // Fondo abisal
+                  ctx.fillStyle = '#050402';
                   ctx.beginPath();
-                  ctx.moveTo(r0.x, r0.y);
-                  ctx.lineTo(r1.x, r1.y);
-                  ctx.lineTo(r2.x, r2.y);
-                  ctx.lineTo(r3.x, r3.y);
-                  ctx.closePath();
+                  ctx.moveTo(depthVerts[0].x, depthVerts[0].y);
+                  for (let v = 1; v < vCount; v++) ctx.lineTo(depthVerts[v].x, depthVerts[v].y);
                   ctx.fill();
 
-                  // Dibujar fondo oscuro abisal
-                  if (b0 && b1 && b2 && b3) {
-                    ctx.fillStyle = '#050402';
-                    ctx.beginPath();
-                    ctx.moveTo(b0.x, b0.y);
-                    ctx.lineTo(b1.x, b1.y);
-                    ctx.lineTo(b2.x, b2.y);
-                    ctx.lineTo(b3.x, b3.y);
-                    ctx.closePath();
-                    ctx.fill();
-
-                    // Rejilla de alerta electromagnética fluorescente en el fondo (da sensación de profundidad extrema)
-                    ctx.strokeStyle = `rgba(239, 68, 68, ${brightness * 0.85 * (0.8 + Math.sin(totalFrames * 0.1) * 0.2)})`;
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    // Horizontales
-                    ctx.moveTo(b0.x, b0.y); ctx.lineTo(b1.x, b1.y);
-                    ctx.moveTo(b3.x, b3.y); ctx.lineTo(b2.x, b2.y);
-                    ctx.moveTo((b0.x+b3.x)/2, (b0.y+b3.y)/2); ctx.lineTo((b1.x+b2.x)/2, (b1.y+b2.y)/2);
-                    // Verticales
-                    ctx.moveTo(b0.x, b0.y); ctx.lineTo(b3.x, b3.y);
-                    ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y);
-                    ctx.moveTo((b0.x+b1.x)/2, (b0.y+b1.y)/2); ctx.lineTo((b3.x+b2.x)/2, (b3.y+b2.y)/2);
-                    ctx.stroke();
-                  }
-
-                  // Dibujar los 4 taludes/rampas laterales oscuras
-                  const drawSlope = (pA: any, pB: any, pBottomB: any, pBottomA: any, mult: number) => {
-                    if (!pA || !pB || !pBottomB || !pBottomA) return;
-                    const grad = ctx.createLinearGradient((pA.x + pB.x)/2, (pA.y + pB.y)/2, (pBottomB.x + pBottomA.x)/2, (pBottomB.y + pBottomA.y)/2);
-                    grad.addColorStop(0, `rgba(45, 35, 15, ${brightness * 0.8 * mult})`);
-                    grad.addColorStop(0.3, `rgba(20, 15, 5, ${brightness * mult})`);
-                    grad.addColorStop(1, '#050402');
+                  // Taludes con degradado radial simulado
+                  for (let v = 0; v < vCount; v++) {
+                    const next = (v + 1) % vCount;
+                    const grad = ctx.createLinearGradient(rimVerts[v].x, rimVerts[v].y, depthVerts[v].x, depthVerts[v].y);
+                    grad.addColorStop(0, `rgba(30, 25, 10, ${brightness})`);
+                    grad.addColorStop(1, '#000');
                     ctx.fillStyle = grad;
                     ctx.beginPath();
-                    ctx.moveTo(pA.x, pA.y);
-                    ctx.lineTo(pB.x, pB.y);
-                    ctx.lineTo(pBottomB.x, pBottomB.y);
-                    ctx.lineTo(pBottomA.x, pBottomA.y);
-                    ctx.closePath();
+                    ctx.moveTo(rimVerts[v].x, rimVerts[v].y);
+                    ctx.lineTo(rimVerts[next].x, rimVerts[next].y);
+                    ctx.lineTo(depthVerts[next].x, depthVerts[next].y);
+                    ctx.lineTo(depthVerts[v].x, depthVerts[v].y);
                     ctx.fill();
-                  };
+                  }
 
-                  drawSlope(r0, r1, b1, b0, 0.9);  // Talud Norte
-                  drawSlope(r1, r2, b2, b1, 0.75); // Talud Este
-                  drawSlope(r2, r3, b3, b2, 0.6);  // Talud Sur
-                  drawSlope(r3, r0, b0, b3, 0.8);  // Talud Oeste
-
-                  // Borde exterior agrietado y dañado (hologram-style)
-                  ctx.strokeStyle = `rgba(180, 140, 50, ${brightness * 0.8})`;
-                  ctx.lineWidth = 1.5;
+                  // Borde fracturado
+                  ctx.strokeStyle = `rgba(100, 80, 40, ${brightness})`;
+                  ctx.lineWidth = 2;
                   ctx.beginPath();
-                  ctx.moveTo(r0.x, r0.y);
-                  ctx.lineTo(r1.x, r1.y);
-                  ctx.lineTo(r2.x, r2.y);
-                  ctx.lineTo(r3.x, r3.y);
+                  ctx.moveTo(rimVerts[0].x, rimVerts[0].y);
+                  for (let v = 1; v < vCount; v++) ctx.lineTo(rimVerts[v].x, rimVerts[v].y);
                   ctx.closePath();
                   ctx.stroke();
-
-                  // Agregar algunas fisuras alrededor
-                  ctx.strokeStyle = `rgba(180, 140, 50, ${brightness * 0.4})`;
-                  ctx.lineWidth = 1;
-                  ctx.beginPath();
-                  ctx.moveTo(r0.x, r0.y); ctx.lineTo(r0.x - size*0.15, r0.y - size*0.08);
-                  ctx.moveTo(r2.x, r2.y); ctx.lineTo(r2.x + size*0.18, r2.y + size*0.12);
-                  ctx.stroke();
-
-                  // Etiqueta industrial de advertencia
-                  ctx.fillStyle = `rgba(239, 68, 68, ${brightness * 0.9})`;
-                  ctx.font = `950 ${Math.max(6, Math.floor(size * 0.12))}px "JetBrains Mono", monospace`;
-                  ctx.textAlign = 'center';
-                  ctx.fillText("PELIGRO - VACÍO", (r0.x + r1.x)/2 + size*0.1, Math.min(r0.y, r1.y) - size*0.08);
                 }
                 ctx.restore();
 
@@ -2842,38 +2748,27 @@ public class BiosensorVisualPerception : MonoBehaviour {
               }
             }
           }
-        }
+        });
       });
 
       // -------------------------------------------------------------
-      // VII-B. RENDER DE LUMINARIAS FÍSICAS DE TECHO PROCEDURALES 2.5D
+      // VII-B. RENDER DE LUMINARIAS FÍSICAS DE TECHO 3D
       // -------------------------------------------------------------
       activeLightsNearPlayer.current.forEach((light) => {
-        const dx = light.x + 0.5 - playerX.current;
-        const dy = light.y + 0.5 - playerY.current;
-        let itemAngle = Math.atan2(dy, dx);
-        let diffAngle = itemAngle - playerAngle.current;
+        const proj = project3D(light.x + 0.5, light.y + 0.5, -0.9); // Plano techo
+        if (!proj) return;
 
-        while (diffAngle < -Math.PI) diffAngle += Math.PI * 2;
-        while (diffAngle > Math.PI) diffAngle -= Math.PI * 2;
+        const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
+        if (colIdx < 0 || colIdx >= columns || proj.depth > depthBuffer[colIdx]) return;
 
-        const distanceToLight = Math.sqrt(dx * dx + dy * dy);
+        const size = Math.min(h, h / proj.depth) * 0.4;
+        const lightIntensity = light.intensity;
 
-        // Dibujar si está en el campo de visión, no demasiado lejos, y no bloqueado por muros
-        if (Math.abs(diffAngle) < fov / 1.1 && distanceToLight < 15) {
-          const colIdx = Math.floor(((diffAngle + halfFov) / fov) * columns);
-          if (colIdx >= 0 && colIdx < columns && distanceToLight < depthBuffer[colIdx]) {
-            const verticalBob = Math.sin(movementOscillation.current) * 4;
-            const size = Math.min(h, h / (distanceToLight || 0.01)) * 0.4;
-            const itemScreenX = (w / 2) + Math.tan(diffAngle) * (w / 1.45) - (size / 2);
-            
-            // Alinear al plano superior del techo
-            const wallH = h / (distanceToLight || 0.01);
-            const yCeiling = (h - wallH) / 2 + verticalBob;
-            const itemScreenY = yCeiling;
-
-            const lightIntensity = light.intensity;
-
+        renderQueue.push({
+          depth: proj.depth,
+          render: () => {
+            const itemScreenX = proj.x - size / 2;
+            const itemScreenY = proj.y;
             ctx.save();
             if (light.type === 'PORTAL') {
               // Núcleo de extracción sismológica (luz azul)
@@ -2960,195 +2855,128 @@ public class BiosensorVisualPerception : MonoBehaviour {
               );
               ctx.stroke();
             } else {
-              // 'FLUORESCENTE': Tubo de neón blanco/cian horizontal industrial estándar
-              ctx.fillStyle = '#2d2d2f';
-              ctx.fillRect(itemScreenX + size * 0.12, itemScreenY, size * 0.76, size * 0.08);
+              // 'FLUORESCENTE': Carcasa 3D volumétrica
+              const baseColor = '#2d2d2f';
+              ctx.fillStyle = baseColor;
+              ctx.fillRect(itemScreenX, itemScreenY, size, size * 0.12);
+
+              // Laterales de la carcasa para volumen
+              ctx.fillStyle = '#1a1a1c';
+              ctx.fillRect(itemScreenX, itemScreenY + size * 0.1, size, 2);
 
               if (lightIntensity > 0.05) {
-                ctx.shadowColor = light.color;
-                ctx.shadowBlur = size * 0.2 * lightIntensity;
-
-                const gr = ctx.createLinearGradient(
-                  itemScreenX + size * 0.18, 0,
-                  itemScreenX + size * 0.82, 0
-                );
-                gr.addColorStop(0, 'rgba(255, 255, 255, 0.5)');
-                gr.addColorStop(0.5, `rgba(255, 255, 255, ${lightIntensity})`);
-                gr.addColorStop(1, 'rgba(255, 255, 255, 0.5)');
-
+                const gr = ctx.createLinearGradient(itemScreenX, 0, itemScreenX + size, 0);
+                gr.addColorStop(0, 'rgba(255,255,255,0.2)');
+                gr.addColorStop(0.5, `rgba(255,255,255,${lightIntensity})`);
+                gr.addColorStop(1, 'rgba(255,255,255,0.2)');
                 ctx.fillStyle = gr;
-                ctx.fillRect(itemScreenX + size * 0.18, itemScreenY + size * 0.08, size * 0.64, size * 0.05);
-              } else {
-                ctx.fillStyle = '#555558';
-                ctx.fillRect(itemScreenX + size * 0.18, itemScreenY + size * 0.08, size * 0.64, size * 0.04);
+                ctx.fillRect(itemScreenX + size * 0.1, itemScreenY + size * 0.04, size * 0.8, size * 0.04);
+
+                // Glow ambiental en el techo alrededor de la lámpara
+                const glow = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size);
+                glow.addColorStop(0, `rgba(255, 255, 240, ${0.15 * lightIntensity})`);
+                glow.addColorStop(1, 'transparent');
+                ctx.fillStyle = glow;
+                ctx.fillRect(proj.x - size, proj.y - size, size * 2, size * 2);
               }
             }
             ctx.restore();
           }
-        }
+        });
       });
 
       // -------------------------------------------------------------
-      // VIII. RENDER DE ENEMIGOS E ILUMINACIÓN DE ESPÍRITU ESPECTRAL
+      // VIII. RENDER DE ENTIDADES DINÁMICAS (Enemigo y Aliado)
       // -------------------------------------------------------------
       
-      // 1. DIBUJAR AL ESPECTRO (ENTIDAD FASE II: Terrorífico y Variable)
+      // 1. ESPECTRO (ENTIDAD 3D)
       if (enemyActive.current && gameState === 'PLAYING') {
-        const dx = enemyX.current - playerX.current;
-        const dy = enemyY.current - playerY.current;
-        let enemyAngleToPlayer = Math.atan2(dy, dx);
-        let diffAngle = enemyAngleToPlayer - playerAngle.current;
+        const proj = project3D(enemyX.current, enemyY.current, 0.4);
+        if (proj) {
+          const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
+          if (colIdx >= 0 && colIdx < columns && proj.depth < depthBuffer[colIdx]) {
+            renderQueue.push({
+              depth: proj.depth,
+              render: () => {
+                const size = Math.min(h, h / proj.depth) * 1.15;
+                const floatOffset = Math.sin(enemyOscillation.current) * 9;
+                const enemyScreenX = proj.x - size / 2;
+                const enemyScreenY = proj.y - size / 2 + floatOffset;
 
-        while (diffAngle < -Math.PI) diffAngle += Math.PI * 2;
-        while (diffAngle > Math.PI) diffAngle -= Math.PI * 2;
+                ctx.shadowBlur = Math.max(2, 35 - proj.depth * 2.2);
+                ctx.shadowColor = currentWorld === 'POOLROOMS' ? 'rgba(6, 182, 212, 0.8)' : 'rgba(239, 68, 68, 0.75)';
+                const bodyWidth = size * 0.38 * (1.0 + Math.sin(totalFrames * 0.12) * 0.08);
+                ctx.fillStyle = currentWorld === 'POOLROOMS' ? `rgba(14, 116, 144, ${Math.max(0.4, 0.85 - proj.depth / 10)})` : `rgba(5, 5, 5, ${Math.max(0.65, 1.15 - proj.depth / 9)})`;
 
-        const distanceToEnemy = Math.sqrt(dx * dx + dy * dy);
+                ctx.beginPath();
+                ctx.ellipse(enemyScreenX + size / 2, enemyScreenY + size * 0.22, bodyWidth * 0.45, size * 0.15, 0, 0, Math.PI * 2);
+                ctx.moveTo(enemyScreenX + size / 2 - bodyWidth / 2, enemyScreenY + size * 0.34);
+                ctx.lineTo(enemyScreenX + size / 2 + bodyWidth / 2, enemyScreenY + size * 0.34);
+                ctx.lineTo(enemyScreenX + size / 2 + bodyWidth * 0.8, enemyScreenY + size * 0.95);
+                ctx.lineTo(enemyScreenX + size / 2 - bodyWidth * 0.8, enemyScreenY + size * 0.95);
+                ctx.closePath();
+                ctx.fill();
 
-        if (Math.abs(diffAngle) < fov / 1.35 && distanceToEnemy < 14) {
-          const colIdx = Math.floor(((diffAngle + halfFov) / fov) * columns);
-          if (colIdx >= 0 && colIdx < columns && distanceToEnemy < depthBuffer[colIdx]) {
-            const verticalBob = Math.sin(movementOscillation.current) * 4;
-            const floatOffset = Math.sin(enemyOscillation.current) * 9; 
-            const size = Math.min(h, h / (distanceToEnemy || 0.01)) * 1.15;
-            const enemyScreenX = (w / 2) + Math.tan(diffAngle) * (w / 1.45) - (size / 2);
-            const enemyScreenY = (h - size) / 2 + verticalBob + floatOffset;
+                // Tentáculos
+                ctx.strokeStyle = currentWorld === 'POOLROOMS' ? `rgba(6, 182, 212, ${0.85 - proj.depth / 10})` : `rgba(3, 3, 3, ${1.15 - proj.depth / 10})`;
+                ctx.lineWidth = Math.max(1.5, size * 0.025);
+                for (let t = 0; t < 5; t++) {
+                  ctx.beginPath();
+                  const startLineX = enemyScreenX + size * (0.35 + t * 0.08);
+                  const startLineY = enemyScreenY + size * 0.8;
+                  ctx.moveTo(startLineX, startLineY);
+                  ctx.quadraticCurveTo(startLineX + Math.sin(enemyOscillation.current + t) * (size * 0.12), startLineY + size * 0.15, startLineX + Math.sin(enemyOscillation.current * 1.5 + t) * (size * 0.2), startLineY + size * 0.28);
+                  ctx.stroke();
+                }
 
-            ctx.shadowBlur = Math.max(2, 35 - distanceToEnemy * 2.2);
-            ctx.shadowColor = currentWorld === 'POOLROOMS' ? 'rgba(6, 182, 212, 0.8)' : 'rgba(239, 68, 68, 0.75)';
-
-            const bodyWidth = size * 0.38 * (1.0 + Math.sin(totalFrames * 0.12) * 0.08);
-            
-            // Cuerpo adaptativo: Sólido sombra en Oficinas vs. Glistening traslúcido cian en Poolrooms
-            if (currentWorld === 'POOLROOMS') {
-              ctx.fillStyle = `rgba(14, 116, 144, ${Math.max(0.4, 0.85 - distanceToEnemy / 10)})`;
-            } else {
-              ctx.fillStyle = `rgba(5, 5, 5, ${Math.max(0.65, 1.15 - distanceToEnemy / 9)})`;
-            }
-            
-            ctx.beginPath();
-            ctx.ellipse(enemyScreenX + size / 2, enemyScreenY + size * 0.22, bodyWidth * 0.45, size * 0.15, 0, 0, Math.PI * 2);
-            ctx.moveTo(enemyScreenX + size / 2 - bodyWidth / 2, enemyScreenY + size * 0.34);
-            ctx.lineTo(enemyScreenX + size / 2 + bodyWidth / 2, enemyScreenY + size * 0.34);
-            ctx.lineTo(enemyScreenX + size / 2 + bodyWidth * 0.8, enemyScreenY + size * 0.95);
-            ctx.lineTo(enemyScreenX + size / 2 - bodyWidth * 0.8, enemyScreenY + size * 0.95);
-            ctx.closePath();
-            ctx.fill();
-
-            // Filamentos o tentáculos espectrales inferiores ondulándose por el suelo
-            if (currentWorld === 'POOLROOMS') {
-              ctx.strokeStyle = `rgba(6, 182, 212, ${0.85 - distanceToEnemy / 10})`;
-            } else {
-              ctx.strokeStyle = `rgba(3, 3, 3, ${1.15 - distanceToEnemy / 10})`;
-            }
-            ctx.lineWidth = Math.max(1.5, size * 0.025);
-            for (let t = 0; t < 5; t++) {
-              ctx.beginPath();
-              const startLineX = enemyScreenX + size * (0.35 + t * 0.08);
-              const startLineY = enemyScreenY + size * 0.8;
-              ctx.moveTo(startLineX, startLineY);
-              ctx.quadraticCurveTo(
-                startLineX + Math.sin(enemyOscillation.current + t) * (size * 0.12),
-                startLineY + size * 0.15,
-                startLineX + Math.sin(enemyOscillation.current * 1.5 + t) * (size * 0.2),
-                startLineY + size * 0.28
-              );
-              ctx.stroke();
-            }
-
-            // DOS OJOS ROJOS BRILLANTES (Oficina) VS. DOS OJOS CIAN DESTRAGADOS (Poolrooms)
-            const eyeFlicker = Math.random() > 0.03;
-            if (eyeFlicker) {
-              if (currentWorld === 'POOLROOMS') {
-                ctx.shadowColor = '#06b6d4';
-                ctx.fillStyle = '#22d3ee';
-              } else {
-                ctx.shadowColor = '#dc2626';
-                ctx.fillStyle = '#ef4444';
+                const eyeFlicker = Math.random() > 0.03;
+                if (eyeFlicker) {
+                  ctx.fillStyle = currentWorld === 'POOLROOMS' ? '#22d3ee' : '#ef4444';
+                  const eyeRadialSize = Math.max(2.5, size * 0.038);
+                  ctx.beginPath();
+                  ctx.arc(enemyScreenX + size * 0.45, enemyScreenY + size * 0.22, eyeRadialSize, 0, Math.PI * 2);
+                  ctx.arc(enemyScreenX + size * 0.55, enemyScreenY + size * 0.22, eyeRadialSize, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+                ctx.shadowBlur = 0;
               }
-              const eyeRadialSize = Math.max(2.5, size * 0.038);
-              ctx.beginPath();
-              ctx.arc(enemyScreenX + size * 0.45, enemyScreenY + size * 0.22, eyeRadialSize, 0, Math.PI * 2);
-              ctx.arc(enemyScreenX + size * 0.55, enemyScreenY + size * 0.22, eyeRadialSize, 0, Math.PI * 2);
-              ctx.fill();
-            }
-            
-            ctx.shadowBlur = 0; // Desactivar sombras
+            });
           }
         }
       }
 
-      // 2. DIBUJAR AL SUJETO COMPAÑERO (Explorador Aliado Hazmat Cooperativo)
+      // 2. ALIADO Hazmat (ENTIDAD 3D)
       if (isCompSyncActive && gameState === 'PLAYING') {
-        const dx = ghostX.current - playerX.current;
-        const dy = ghostY.current - playerY.current;
-        let ghostAngleToPlayer = Math.atan2(dy, dx);
-        let diffAngle = ghostAngleToPlayer - playerAngle.current;
+        const proj = project3D(ghostX.current, ghostY.current, 0.4);
+        if (proj) {
+          const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
+          if (colIdx >= 0 && colIdx < columns && proj.depth < depthBuffer[colIdx]) {
+            renderQueue.push({
+              depth: proj.depth,
+              render: () => {
+                const size = Math.min(h, h / proj.depth) * 1.0;
+                const ghostScreenX = proj.x - size / 2;
+                const ghostScreenY = proj.y - size / 2;
+                const shadowVolume = Math.max(0.08, (1.1 - proj.depth / 8)) * ambientLightLevel.current;
 
-        while (diffAngle < -Math.PI) diffAngle += Math.PI * 2;
-        while (diffAngle > Math.PI) diffAngle -= Math.PI * 2;
+                const rSuit = currentWorld === 'POOLROOMS' ? 14 : 217, gSuit = currentWorld === 'POOLROOMS' ? 116 : 119, bSuit = currentWorld === 'POOLROOMS' ? 144 : 6;
+                ctx.beginPath(); ctx.fillStyle = `rgb(${rSuit * shadowVolume}, ${gSuit * shadowVolume}, ${bSuit * shadowVolume})`;
+                ctx.arc(ghostScreenX + size / 2, ghostScreenY + size * 0.25, size * 0.14, 0, Math.PI * 2); ctx.fill();
 
-        const distanceToGhost = Math.sqrt(dx * dx + dy * dy);
-        
-        if (Math.abs(diffAngle) < fov / 1.35 && distanceToGhost < 14) {
-          const colIdx = Math.floor(((diffAngle + halfFov) / fov) * columns);
-          if (colIdx >= 0 && colIdx < columns && distanceToGhost < depthBuffer[colIdx]) {
-            const verticalBob = Math.sin(movementOscillation.current) * 4;
-            const size = Math.min(h, h / (distanceToGhost || 0.01)) * 1.0;
-            const ghostScreenX = (w / 2) + Math.tan(diffAngle) * (w / 1.45) - (size / 2);
-            const ghostScreenY = (h - size) / 2 + verticalBob;
+                ctx.fillStyle = currentWorld === 'POOLROOMS' ? `rgb(34,197,94)` : `rgb(15,23,42)`;
+                ctx.beginPath(); ctx.ellipse(ghostScreenX + size / 2, ghostScreenY + size * 0.25, size * 0.07, size * 0.04, 0, 0, Math.PI * 2); ctx.fill();
 
-            const shadowVolume = Math.max(0.08, (1.1 - distanceToGhost / 8)) * ambientLightLevel.current;
+                ctx.fillStyle = currentWorld === 'POOLROOMS' ? `rgb(8,145,178)` : `rgb(200,105,4)`;
+                ctx.beginPath(); ctx.moveTo(ghostScreenX + size * 0.35, ghostScreenY + size * 0.36);
+                ctx.lineTo(ghostScreenX + size * 0.65, ghostScreenY + size * 0.36);
+                ctx.lineTo(ghostScreenX + size * 0.72, ghostScreenY + size * 0.85);
+                ctx.lineTo(ghostScreenX + size * 0.28, ghostScreenY + size * 0.85);
+                ctx.closePath(); ctx.fill();
 
-            // Traje de cooperativo: Naranja brillante de Oficinas vs. Azul cobalto de buceo para las Albercas
-            const rSuit = currentWorld === 'POOLROOMS' ? 14 : 217;
-            const gSuit = currentWorld === 'POOLROOMS' ? 116 : 119;
-            const bSuit = currentWorld === 'POOLROOMS' ? 144 : 6;
-
-            const rBody = currentWorld === 'POOLROOMS' ? 8 : 200;
-            const gBody = currentWorld === 'POOLROOMS' ? 145 : 105;
-            const bBody = currentWorld === 'POOLROOMS' ? 178 : 4;
-
-            const rBack = currentWorld === 'POOLROOMS' ? 21 : 100;
-            const gBack = currentWorld === 'POOLROOMS' ? 94 : 55;
-            const bBack = currentWorld === 'POOLROOMS' ? 108 : 2;
-
-            const rVisor = currentWorld === 'POOLROOMS' ? 34 : 15;
-            const gVisor = currentWorld === 'POOLROOMS' ? 197 : 23;
-            const bVisor = currentWorld === 'POOLROOMS' ? 94 : 42; // Visor cian fosforescente en poolrooms
-
-            ctx.beginPath();
-            ctx.fillStyle = `rgb(${rSuit * shadowVolume}, ${gSuit * shadowVolume}, ${bSuit * shadowVolume})`;
-            ctx.arc(ghostScreenX + size / 2, ghostScreenY + size * 0.25, size * 0.14, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Visor reflectante
-            ctx.beginPath();
-            ctx.fillStyle = `rgb(${rVisor * shadowVolume}, ${gVisor * shadowVolume}, ${bVisor * shadowVolume})`;
-            ctx.ellipse(ghostScreenX + size / 2, ghostScreenY + size * 0.25, size * 0.07, size * 0.04, 0, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Traje aislante del cuerpo
-            ctx.beginPath();
-            ctx.fillStyle = `rgb(${rBody * shadowVolume}, ${gBody * shadowVolume}, ${bBody * shadowVolume})`;
-            ctx.moveTo(ghostScreenX + size * 0.35, ghostScreenY + size * 0.36);
-            ctx.lineTo(ghostScreenX + size * 0.65, ghostScreenY + size * 0.36);
-            ctx.lineTo(ghostScreenX + size * 0.72, ghostScreenY + size * 0.85);
-            ctx.lineTo(ghostScreenX + size * 0.28, ghostScreenY + size * 0.85);
-            ctx.closePath();
-            ctx.fill();
-
-            // Mochila de soporte vital hermética
-            ctx.beginPath();
-            ctx.fillStyle = `rgb(${rBack * shadowVolume}, ${gBack * shadowVolume}, ${bBack * shadowVolume})`;
-            ctx.rect(ghostScreenX + size * 0.31, ghostScreenY + size * 0.42, size * 0.05, size * 0.3);
-            ctx.rect(ghostScreenX + size * 0.64, ghostScreenY + size * 0.42, size * 0.05, size * 0.3);
-            ctx.fill();
-
-            // Etiqueta del jugador de red
-            ctx.fillStyle = 'rgba(6, 182, 212, 0.8)';
-            ctx.font = `bold ${Math.max(8, size * 0.12)}px monospace`;
-            ctx.textAlign = 'center';
-            ctx.fillText(`OPERADOR_ allied`, ghostScreenX + size / 2, ghostScreenY - 10);
+                ctx.fillStyle = 'rgba(6, 182, 212, 0.8)'; ctx.font = `bold ${Math.max(8, size * 0.12)}px monospace`; ctx.textAlign = 'center';
+                ctx.fillText(`OPERADOR_ allied`, ghostScreenX + size / 2, ghostScreenY - 10);
+              }
+            });
           }
         }
       }
@@ -3217,7 +3045,11 @@ public class BiosensorVisualPerception : MonoBehaviour {
         ctx.restore();
       }
 
-      // X. FILTRO ANALÓGICO VHS, SCANLINES Y ABERRACIÓN LUMÍNICA
+      // X. PROCESAR COLA DE RENDERIZADO (Sorting por profundidad)
+      renderQueue.sort((a, b) => b.depth - a.depth);
+      renderQueue.forEach(q => q.render());
+
+      // XI. FILTRO ANALÓGICO VHS, SCANLINES Y ABERRACIÓN LUMÍNICA
       if (scanlinesActive) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.007)';
         for (let s = 0; s < h; s += 4) {
