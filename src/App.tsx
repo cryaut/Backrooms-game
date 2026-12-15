@@ -24,7 +24,7 @@ import ResumenEntregable from './components/ResumenEntregable';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>('fase3');
-  const [showStudioView, setShowStudioView] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'3d' | '2d' | 'docs'>('3d');
 
   const menuItems = [
     { id: 'fase3', label: '🕹️ Prototipo (Fase 3/3)', icon: Gamepad2, category: 'DESARROLLO 3D' },
@@ -47,8 +47,14 @@ export default function App() {
 
   const renderContent = () => {
     switch (activeTab) {
-      case 'fase3': return <FasePrototipadoTres />;
-      case 'graph2d': return <GraphGenerator2D />;
+      case 'fase3': return <FasePrototipadoTres onOpenStudio={() => setViewMode('2d')} />;
+      case 'graph2d':
+        return (
+          <GraphGenerator2D
+            onBackTo3D={() => setViewMode('3d')}
+            onOpenDocs={() => setViewMode('docs')}
+          />
+        );
       case 'fase2': return <FasePrototipadoDos />;
       case 'fase1': return <FasePrototipadoUno />;
       case 'concept': return <ConceptoCentral />;
@@ -63,7 +69,7 @@ export default function App() {
       case 'multiplayer': return <MultijugadorFuturo />;
       case 'rules': return <RestriccionesDiseno />;
       case 'deliverable': return <ResumenEntregable />;
-      default: return <FasePrototipadoTres />;
+      default: return <FasePrototipadoTres onOpenStudio={() => setViewMode('2d')} />;
     }
   };
 
@@ -71,14 +77,26 @@ export default function App() {
     return menuItems.filter(item => item.category === catName);
   };
 
-  // Modo de juego directo e inmersivo en pantalla completa
-  if (!showStudioView) {
+  // Modo 3D inmersivo en pantalla completa
+  if (viewMode === '3d') {
     return (
       <div className="min-h-screen bg-black text-slate-100 font-sans relative select-none overflow-hidden" id="game-immersive-screen">
-        <FasePrototipadoTres onOpenStudio={() => {
-          setActiveTab('graph2d');
-          setShowStudioView(true);
-        }} />
+        <FasePrototipadoTres onOpenStudio={() => setViewMode('2d')} />
+      </div>
+    );
+  }
+
+  // Modo 2D Simulador del Algoritmo en pantalla completa (estilo juego 2D)
+  if (viewMode === '2d') {
+    return (
+      <div className="h-screen w-screen bg-zinc-950 text-slate-100 font-sans relative select-none overflow-hidden" id="game-2d-fullscreen">
+        <GraphGenerator2D
+          onBackTo3D={() => setViewMode('3d')}
+          onOpenDocs={() => {
+            setActiveTab('concept');
+            setViewMode('docs');
+          }}
+        />
       </div>
     );
   }
@@ -86,47 +104,31 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-cyan-950 selection:text-cyan-400" id="studio-app-root">
       
-      {/* Top Header Panel Status Bar */}
-      <header className="border-b border-slate-900 bg-slate-950/80 backdrop-blur sticky top-0 z-50 py-3 px-6 flex flex-wrap items-center justify-between gap-4" id="studio-header">
+      {/* Top Header */}
+      <header className="border-b border-slate-900 bg-slate-950/90 backdrop-blur sticky top-0 z-50 py-3 px-6 flex flex-wrap items-center justify-between gap-4" id="studio-header">
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 bg-cyan-950/80 border border-cyan-850/60 rounded flex items-center justify-center text-cyan-400 font-mono shadow shadow-cyan-950/40">
-            <BrainCircuit className="h-5 w-5 animate-pulse" />
-          </div>
-          <div>
-            <span className="text-[10px] font-mono tracking-widest text-cyan-500 block uppercase">Estudio de Videojuegos Vibe Studio</span>
-            <span className="text-sm font-semibold tracking-wide font-display text-slate-100 uppercase">ECHOES OF LIMINALITY // PREPRODUCTION SUITE</span>
-          </div>
+          <span className="text-sm font-semibold tracking-wide font-display text-slate-100 whitespace-nowrap">
+            Echoes of Liminality — Documentación de Diseño
+          </span>
         </div>
 
-        {/* Action Button & Engine metadata indicators */}
-        <div className="flex items-center gap-4 text-xs font-mono" id="header-telemetry-metrics">
+        <div className="flex items-center gap-3 text-xs font-mono" id="header-telemetry-metrics">
           <button
-            onClick={() => setShowStudioView(false)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 rounded transition font-mono text-xs cursor-pointer mr-2 shadow"
+            onClick={() => setViewMode('2d')}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 rounded transition font-mono text-xs cursor-pointer whitespace-nowrap"
+          >
+            <BrainCircuit className="h-3.5 w-3.5 text-emerald-400" />
+            <span>Abrir Simulador 2D</span>
+          </button>
+
+          <button
+            onClick={() => setViewMode('3d')}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 rounded transition font-mono text-xs cursor-pointer whitespace-nowrap"
             id="back-to-game-btn"
           >
             <Play className="h-3 w-3 fill-cyan-400 text-cyan-400" />
-            <span>Regresar al Juego Completo</span>
+            <span>Regresar al Juego 3D</span>
           </button>
-
-          <div className="hidden sm:block border-l border-slate-900 pl-4">
-            <span className="text-[9px] text-zinc-500 block uppercase">Local TCP Socket</span>
-            <span className="text-emerald-400 flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span> PORT 3000
-            </span>
-          </div>
-
-          <div className="hidden md:block border-l border-slate-900 pl-4">
-            <span className="text-[9px] text-zinc-500 block uppercase">Simulación Seed base</span>
-            <span className="text-cyan-400">#849204214</span>
-          </div>
-
-          <div className="border-l border-slate-900 pl-4 py-0.5">
-            <span className="text-[9px] text-zinc-500 block uppercase">Estado del Motor</span>
-            <span className="bg-cyan-950 px-2 py-0.5 rounded border border-cyan-800 text-[10px] text-cyan-400 font-bold">
-              PLANNER READY
-            </span>
-          </div>
         </div>
       </header>
 
@@ -134,7 +136,7 @@ export default function App() {
       <div className="flex-1 flex flex-col md:flex-row" id="studio-content-split">
         
         {/* Left Side Navigation Menu */}
-        <aside className="w-full md:w-64 bg-slate-950 border-r border-slate-900 p-4 md:sticky md:top-15 md:h-[calc(100vh-60px)] flex flex-col justify-between" id="studio-sidebar-menu">
+        <aside className="w-full md:w-64 bg-slate-950 border-r border-slate-900 p-4 md:sticky md:top-15 md:h-[calc(100vh-60px)] overflow-y-auto flex flex-col justify-between" id="studio-sidebar-menu">
           <div className="space-y-5">
             {/* Nav category: DESARROLLO 3D & GENERAL */}
             {['DESARROLLO 3D', 'GENERAL', 'DIRECCIÓN', 'SISTEMAS', 'RESTRICCIONES'].map((category) => (
@@ -149,7 +151,15 @@ export default function App() {
                     return (
                       <button
                         key={item.id}
-                        onClick={() => setActiveTab(item.id)}
+                        onClick={() => {
+                          if (item.id === 'fase3') {
+                            setViewMode('3d');
+                          } else if (item.id === 'graph2d') {
+                            setViewMode('2d');
+                          } else {
+                            setActiveTab(item.id);
+                          }
+                        }}
                         className={`w-full text-left py-2 px-3 rounded-md text-xs font-mono font-medium flex items-center gap-2.5 transition duration-150 cursor-pointer ${
                           isActive
                             ? 'bg-cyan-950/45 border border-cyan-850/60 text-cyan-400'

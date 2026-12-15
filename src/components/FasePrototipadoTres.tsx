@@ -4,6 +4,36 @@ import {
   Settings, Check, Copy, FileCode, Sliders, Monitor, BatteryCharging, 
   HelpCircle, Eye, EyeOff, Radio, BookOpen, AlertTriangle
 } from 'lucide-react';
+import { SoftwareLiminalEngine } from '../engine/SoftwareLiminalEngine';
+import {
+  CELL_CORRIDOR,
+  CELL_EXIT,
+  CELL_FURNITURE,
+  CELL_PILLAR,
+  CELL_ROOM,
+  CELL_START_NODE,
+  CELL_WALL,
+  GRID_CELL_COUNT,
+  GRID_SIZE,
+  START_X,
+  START_Y,
+  SeededRandom,
+  WALL_E,
+  WALL_N,
+  WALL_S,
+  WALL_W,
+  cellIndex,
+  generateProceduralMap,
+  stepFrontierExpansion,
+} from './ProceduralMapGenerator';
+import type {
+  GeneratedMapState,
+  GraphEdge,
+  GraphNode,
+  RoomStructure,
+} from './ProceduralMapGenerator';
+
+export type { GraphEdge, GraphNode, RoomStructure };
 
 interface FasePrototipadoTresProps {
   onOpenStudio?: () => void;
@@ -88,64 +118,6 @@ const itemsPoolrooms = [
   { id: 'pool_switch2', type: 'SWITCH', x: 22.5, y: 2.5, label: 'CONTROL DE FILTRACIÓN PRINCIPAL 02' }
 ];
 
-// -------------------------------------------------------------
-// SEEDED PSEUDO-RANDOM NUMBER GENERATOR (LCG)
-// -------------------------------------------------------------
-class SeededRandom {
-  private seed: number;
-  constructor(seed: number) {
-    this.seed = seed;
-  }
-  next(): number {
-    this.seed = (this.seed * 1664525 + 1013904223) % 4294967296;
-    return this.seed / 4294967296;
-  }
-  nextInt(min: number, max: number): number {
-    return Math.floor(this.next() * (max - min + 1)) + min;
-  }
-  nextItem<T>(arr: T[]): T {
-    const idx = this.nextInt(0, arr.length - 1);
-    return arr[idx];
-  }
-}
-
-// -------------------------------------------------------------
-// TYPES & GRAPH DEFINITIONS
-// -------------------------------------------------------------
-export interface GraphNode {
-  id: string;
-  x: number; // grid X
-  y: number; // grid Y
-  type: 'start' | 'normal' | 'leaf' | 'structure' | 'exit';
-  depth: number;
-  structureType?: string;
-  roomSize?: { w: number; h: number };
-  isExpanded: boolean;
-  connectedEdges: string[]; // Edge IDs
-}
-
-export interface GraphEdge {
-  id: string;
-  fromNodeId: string;
-  toNodeId: string;
-  direction: 'N' | 'S' | 'E' | 'W';
-  length: number;
-  cells: { x: number; y: number }[];
-}
-
-export interface RoomStructure {
-  id: string;
-  nodeId: string;
-  x: number; // top-left X
-  y: number; // top-left Y
-  w: number;
-  h: number;
-  type: string;
-  title: string;
-  description: string;
-  items: { x: number; y: number; char: string; color: string; name: string }[];
-}
-
 export interface PhysicalLightFixture {
   id: string;
   x: number;
@@ -159,322 +131,9 @@ export interface PhysicalLightFixture {
   stateTimer: number;
 }
 
-// SPECIAL STRUCTURES REGISTRY DECLARATION
-export interface StructureTemplate {
-  type: string;
-  title: string;
-  desc: string;
-  w: number;
-  h: number;
-  allowedNodeTypes: ('leaf' | 'normal')[];
-  minRoomSize: { w: number; h: number };
-  maxRoomSize: { w: number; h: number };
-  rarity: 'COMMON' | 'UNCOMMON' | 'RARE' | 'EXCEPTIONAL';
-  items: { x: number; y: number; char: string; color: string; name: string }[];
-}
-
-const STRUCTURE_TEMPLATES: StructureTemplate[] = [
-  {
-    type: 'LAB_VACIA',
-    title: 'HABITACIÓN VACÍA',
-    desc: 'Área estéril de moqueta o baldosa húmeda. El silencio retumba en los oídos.',
-    w: 4, h: 4,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 3, h: 3 },
-    maxRoomSize: { w: 6, h: 6 },
-    rarity: 'COMMON',
-    items: []
-  },
-  {
-    type: 'HAB_MESA',
-    title: 'HABITACIÓN CON MESA SOLITARIA',
-    desc: 'Una mesa solitaria de melamina amarillenta en el centro geométrico de la sala.',
-    w: 3, h: 3,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 3, h: 3 },
-    maxRoomSize: { w: 5, h: 5 },
-    rarity: 'COMMON',
-    items: [
-      { x: 0, y: 0, char: '┳', color: '#fbbf24', name: 'Mesa Solitaria' }
-    ]
-  },
-  {
-    type: 'HAB_MESAS_MULTI',
-    title: 'SALA CON VARIAS MESAS',
-    desc: 'Distribución modular de escritorios desmantelados y soporte de metal.',
-    w: 5, h: 5,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 7, h: 7 },
-    rarity: 'COMMON',
-    items: [
-      { x: -1, y: -1, char: '┳', color: '#fbbf24', name: 'Mesa Modular Norte' },
-      { x: 1, y: 1, char: '┳', color: '#fbbf24', name: 'Mesa Modular Sur' },
-      { x: -1, y: 1, char: '🪑', color: '#38bdf8', name: 'Silla de Oficina' },
-      { x: 1, y: -1, char: '🪑', color: '#38bdf8', name: 'Silla de Oficina' }
-    ]
-  },
-  {
-    type: 'HAB_ARCHIVADORES',
-    title: 'HABITACIÓN CON ARCHIVADORES',
-    desc: 'Varios archivadores metálicos alineados, repletos de expedientes de observaciones sismológicas en blanco.',
-    w: 4, h: 5,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 6, h: 6 },
-    rarity: 'UNCOMMON',
-    items: [
-      { x: -1, y: -2, char: '█', color: '#71717a', name: 'Archivador Metálico A' },
-      { x: 1, y: -2, char: '█', color: '#71717a', name: 'Archivador Metálico B' },
-      { x: -1, y: 1, char: '█', color: '#71717a', name: 'Archivador Metálico C' }
-    ]
-  },
-  {
-    type: 'HAB_MUEBLES_ROTO',
-    title: 'HABITACIÓN CON MUEBLES DAÑADOS',
-    desc: 'Mobiliario administrativo fracturado por vibraciones de resonancia profunda.',
-    w: 5, h: 4,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 6, h: 6 },
-    rarity: 'UNCOMMON',
-    items: [
-      { x: 0, y: 0, char: '▞', color: '#f59e0b', name: 'Mesa Quebrada' },
-      { x: -1, y: 1, char: '▲', color: '#ef4444', name: 'Páramo de Escombros' }
-    ]
-  },
-  {
-    type: 'MUEBLES_TRAP',
-    title: 'ALMACÉN DE MUEBLES ATRAPADOS',
-    desc: 'Archivadores y escritorios empotrados de cabeza en el yeso del techo.',
-    w: 6, h: 6,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 5, h: 5 },
-    maxRoomSize: { w: 8, h: 8 },
-    rarity: 'RARE',
-    items: [
-      { x: -2, y: -2, char: '█', color: '#a1a1aa', name: 'Archivador Sepultado en Pared' },
-      { x: 2, y: -2, char: '█', color: '#a1a1aa', name: 'Archivador Sepultado en Pared' },
-      { x: -1, y: 2, char: '🪑', color: '#60a5fa', name: 'Silla Volcada Suspendida' },
-      { x: 1, y: 1, char: '🪑', color: '#60a5fa', name: 'Escritorio Invertido en Techo' }
-    ]
-  },
-  {
-    type: 'AGUJEROS',
-    title: 'SALA DE AGUJEROS INFINITOS',
-    desc: 'Múltiples fosas negras cuadradas en el suelo apuntando directas al vacío.',
-    w: 6, h: 6,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 5, h: 5 },
-    maxRoomSize: { w: 8, h: 8 },
-    rarity: 'EXCEPTIONAL',
-    items: [
-      { x: -1, y: -1, char: '🕳️', color: '#3f3f46', name: 'Agujero de Drenaje Abisal' },
-      { x: 1, y: 1, char: '🕳️', color: '#3f3f46', name: 'Agujero de Drenaje Abisal' },
-      { x: -1, y: 1, char: '🕳️', color: '#3f3f46', name: 'Agujero Primario de Ventilación' }
-    ]
-  },
-  {
-    type: 'HAB_MANTENIMIENTO',
-    title: 'HABITACIÓN DE MANTENIMIENTO',
-    desc: 'Filtros industriales y restos de válvulas neumáticas para presurización.',
-    w: 5, h: 5,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 7, h: 7 },
-    rarity: 'UNCOMMON',
-    items: [
-      { x: 0, y: -1, char: '⚙️', color: '#64748b', name: 'Válvula de Aire' },
-      { x: 0, y: 1, char: '▒', color: '#475569', name: 'Depósito de Presión' }
-    ]
-  },
-  {
-    type: 'CHAMBER_TRANS',
-    title: 'CÁMARA DE TRANSICIÓN FRÍA',
-    desc: 'Zona de doble compuerta hermética de acero galvanizado con luces verdes de control.',
-    w: 3, h: 5,
-    allowedNodeTypes: ['leaf', 'normal'],
-    minRoomSize: { w: 3, h: 4 },
-    maxRoomSize: { w: 5, h: 7 },
-    rarity: 'UNCOMMON',
-    items: [
-      { x: 0, y: -2, char: '▒', color: '#10b981', name: 'Filtro Despresurizador ASINC' },
-      { x: 0, y: 2, char: '▒', color: '#10b981', name: 'Compuerta Hidráulica de Mantenimiento' }
-    ]
-  },
-  {
-    type: 'HAB_PANELES_ELEC',
-    title: 'HABITACIÓN CON PANELES ELÉCTRICOS',
-    desc: 'Unidades de control de fusibles con cableado de cobre expuesto.',
-    w: 4, h: 4,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 3, h: 3 },
-    maxRoomSize: { w: 6, h: 6 },
-    rarity: 'COMMON',
-    items: [
-      { x: -1, y: -1, char: '🎛️', color: '#f59e0b', name: 'Panel Principal de Fusibles' },
-      { x: 1, y: 1, char: '⚡', color: '#f59e0b', name: 'Disyuntor Abierto' }
-    ]
-  },
-  {
-    type: 'HAB_DESK_S_CHAIR',
-    title: 'SALA CON ESCRITORIOS Y SILLAS',
-    desc: 'Estaciones de trabajo de oficina vacías, alineadas sistemáticamente en cuadrícula.',
-    w: 4, h: 5,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 3, h: 4 },
-    maxRoomSize: { w: 6, h: 7 },
-    rarity: 'COMMON',
-    items: [
-      { x: -1, y: -1, char: '┳', color: '#eab308', name: 'Escritorio con Cajones' },
-      { x: -1, y: 0, char: '🪑', color: '#a8a29e', name: 'Silla Desgastada' }
-    ]
-  },
-  {
-    type: 'SALA_ALMACEN',
-    title: 'HABITACIÓN DE ALMACENAMIENTO',
-    desc: 'Cajas de cartón mojadas y cajones desorganizados abandonados aprisa.',
-    w: 5, h: 5,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 7, h: 7 },
-    rarity: 'COMMON',
-    items: [
-      { x: -1, y: -1, char: '📦', color: '#b45309', name: 'Caja de Suministros ASINC' },
-      { x: 1, y: 1, char: '📦', color: '#b45309', name: 'Caja Sismográfica' }
-    ]
-  },
-  {
-    type: 'HAB_OFIC_DISPERSO',
-    title: 'SALA CON ELEMENTOS DISPERSOS',
-    desc: 'Papeles esparcidos, clips enormes de metal tirados en la moqueta húmeda.',
-    w: 5, h: 6,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 5 },
-    maxRoomSize: { w: 7, h: 8 },
-    rarity: 'COMMON',
-    items: [
-      { x: 0, y: -2, char: '📄', color: '#e2e8f0', name: 'Papeles Administrativos' },
-      { x: -1, y: 1, char: '📄', color: '#e2e8f0', name: 'Registro Científico Roto' }
-    ]
-  },
-  {
-    type: 'OBSERVACION',
-    title: 'SALA DE OBSERVACIÓN ACÚSTICA',
-    desc: 'Visor de triple cristal templado facing a los pasajes traseros oscuros.',
-    w: 5, h: 7,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 5, h: 5 },
-    maxRoomSize: { w: 7, h: 8 },
-    rarity: 'RARE',
-    items: [
-      { x: -1, y: -3, char: '🎛️', color: '#22d3ee', name: 'Osciloscopio Sismográfico' },
-      { x: 1, y: -3, char: '📺', color: '#22d3ee', name: 'Monitor Monocromático de Tubo' },
-      { x: 0, y: 0, char: '█', color: '#e2e8f0', name: 'Barrera Blindada de Observación' }
-    ]
-  },
-  {
-    type: 'HAB_SERVICIO',
-    title: 'HABITACIÓN DE SERVICIO',
-    desc: 'Casillero de intendencia empotrado con un carro oxidado de mantenimiento.',
-    w: 4, h: 4,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 3, h: 3 },
-    maxRoomSize: { w: 6, h: 6 },
-    rarity: 'COMMON',
-    items: [
-      { x: 0, y: -1, char: '▒', color: '#a1a1aa', name: 'Carro de Intendencia' }
-    ]
-  },
-  {
-    type: 'DESTRUIDA',
-    title: 'HABITACIÓN PARCIALMENTE COLAPSADA',
-    desc: 'Grave colapso del falso techo. Escombros de yesería cortando esquinas.',
-    w: 4, h: 4,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 3, h: 3 },
-    maxRoomSize: { w: 5, h: 5 },
-    rarity: 'UNCOMMON',
-    items: [
-      { x: -1, y: -1, char: '▞', color: '#f59e0b', name: 'Montículo de Polvareda y Metal' },
-      { x: 1, y: 1, char: '▲', color: '#f59e0b', name: 'Soporte del Techo Fracturado' }
-    ]
-  },
-  {
-    type: 'VEHICULO_POLICIA',
-    title: 'ÁREA DE DEPOSITADO: COCHE PATRULLA',
-    desc: 'Un coche de policía local abandonado de los años 80, con luces parpadeantes rotas, encajonado de forma insólita en las oficinas de yeso sismográfico.',
-    w: 6, h: 6,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 5, h: 5 },
-    maxRoomSize: { w: 8, h: 8 },
-    rarity: 'EXCEPTIONAL',
-    items: [
-      { x: 0, y: 0, char: '🚓', color: '#3b82f6', name: 'Patrullera Policial Atrapada' },
-      { x: -2, y: -1, char: '⚠️', color: '#f59e0b', name: 'Cono de Tránsito Sismográfico' },
-      { x: 2, y: 1, char: '⚠️', color: '#f59e0b', name: 'Cono de Tránsito Sismográfico' },
-      { x: -1, y: 2, char: '🚧', color: '#ef4444', name: 'Barrera de Precaución ASINC' },
-      { x: 1, y: -2, char: '🚧', color: '#ef4444', name: 'Barrera de Precaución ASINC' }
-    ]
-  },
-  {
-    type: 'VEHICULO_SERVICIO',
-    title: 'HÁNGAR INDUSTRIAL: ASINC SERVICE MOBILE',
-    desc: 'Una unidad de diagnóstico móvil de ASINC Corporation con equipamiento sismográfico sordo y herramientas pesadas.',
-    w: 6, h: 6,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 5, h: 5 },
-    maxRoomSize: { w: 8, h: 8 },
-    rarity: 'EXCEPTIONAL',
-    items: [
-      { x: 0, y: 0, char: '🚐', color: '#e2e8f0', name: 'Unidad de Diagnóstico ASINC' },
-      { x: -1, y: -2, char: '📦', color: '#b45309', name: 'Caja de Herramientas Eléctricas' },
-      { x: 1, y: 2, char: '▒', color: '#64748b', name: 'Generador Diésel Neumático' },
-      { x: 2, y: -1, char: '🚧', color: '#f59e0b', name: 'Barrera Metálica Amarilla' }
-    ]
-  },
-  {
-    type: 'ACCESO_BARRERAS',
-    title: 'PUESTO DE ACCESO RIGIDIZADO',
-    desc: 'Barreras de contención sismográfica y barricadas amarillas instaladas de urgencia para vigilar la distorsión.',
-    w: 5, h: 5,
-    allowedNodeTypes: ['leaf', 'normal'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 7, h: 7 },
-    rarity: 'RARE',
-    items: [
-      { x: 0, y: 0, char: '🛑', color: '#ef4444', name: 'Contención de Paso Absoluto' },
-      { x: -2, y: 0, char: '🚧', color: '#f59e0b', name: 'Valla de Seguridad Expansible' },
-      { x: 2, y: 0, char: '🚧', color: '#f59e0b', name: 'Valla de Seguridad Expansible' },
-      { x: 0, y: -1, char: '🎛️', color: '#10b981', name: 'Terminal de Controles de Acceso' }
-    ]
-  },
-  {
-    type: 'MANTENIMIENTO_ESPECIAL',
-    title: 'CENTRO DE FILTRADO Y PRESURIZACIÓN',
-    desc: 'Complejo de bobinas de cobre acopladas, turborreactores de ventilación y filtros neumáticos avanzados.',
-    w: 5, h: 5,
-    allowedNodeTypes: ['leaf'],
-    minRoomSize: { w: 4, h: 4 },
-    maxRoomSize: { w: 7, h: 7 },
-    rarity: 'RARE',
-    items: [
-      { x: -1, y: -1, char: '⚙️', color: '#475569', name: 'Compresor Turborreactor' },
-      { x: 1, y: 1, char: '⚡', color: '#fbbf24', name: 'Disyuntor Mecánico Principal' },
-      { x: -2, y: 1, char: '▒', color: '#64748b', name: 'Cámara Hidrostática Húmeda' },
-      { x: 2, y: -1, char: '⚙️', color: '#475569', name: 'Válvula Reguladora de Flujo' }
-    ]
-  }
-];
-
 // -------------------------------------------------------------
-// ENRUTADOR/GENERADOR DETERMINISTA DE GEOMETRÍAS POR BIOMA
+// HELPERS DE SUPERFICIE POR BIOMA (100x100)
 // -------------------------------------------------------------
-const generateWorldGrid = (world: 'OFICINAS' | 'POOLROOMS', seedNum: number): number[][] => {
-  const size = 100;
-  const grid: number[][] = Array(size).fill(0).map(() => Array(size).fill(world === 'OFICINAS' ? 1 : 4));
-  return grid;
-};
 
 export default function FasePrototipadoTres({ onOpenStudio }: FasePrototipadoTresProps) {
   // Configuración del juego y menús inmersivos
@@ -515,12 +174,40 @@ export default function FasePrototipadoTres({ onOpenStudio }: FasePrototipadoTre
   const [activeInteractiveId, setActiveInteractiveId] = useState<string | null>(null);
   const [repairedBreakers, setRepairedBreakers] = useState<string[]>([]);
 
-  // Referencias para el renderizador
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Referencias para el renderizador 2.5D DDA por software y minimapa
+  const threeMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<SoftwareLiminalEngine | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const animationFrameId = useRef<number | null>(null);
-  const lastPlacedTemplateType = useRef<string>('');
+  const [isPointerLocked, setIsPointerLocked] = useState<boolean>(false);
+
+  // Refs sincronizados para leer el estado React más reciente dentro del loop WebGL sin reiniciar el contexto
+  const gameStateRef = useRef(gameState);
+  const isPausedRef = useRef(isPaused);
+  const activeNoteTextRef = useRef(activeNoteText);
+  const isFlashlightOnRef = useRef(isFlashlightOn);
+  const isCompSyncActiveRef = useRef(isCompSyncActive);
+  const paranoiaLevelRef = useRef(paranoiaLevel);
+  const scanlinesActiveRef = useRef(scanlinesActive);
+  const repairedBreakersRef = useRef(repairedBreakers);
+  const currentWorldRef = useRef(currentWorld);
+  const currentSeedRef = useRef(currentSeed);
+  const activeInteractiveIdRef = useRef<string | null>(activeInteractiveId);
+  const activeInteractivePromptRef = useRef<string | null>(activeInteractivePrompt);
+
+  gameStateRef.current = gameState;
+  isPausedRef.current = isPaused;
+  activeNoteTextRef.current = activeNoteText;
+  isFlashlightOnRef.current = isFlashlightOn;
+  isCompSyncActiveRef.current = isCompSyncActive;
+  paranoiaLevelRef.current = paranoiaLevel;
+  scanlinesActiveRef.current = scanlinesActive;
+  repairedBreakersRef.current = repairedBreakers;
+  currentWorldRef.current = currentWorld;
+  currentSeedRef.current = currentSeed;
+  activeInteractiveIdRef.current = activeInteractiveId;
+  activeInteractivePromptRef.current = activeInteractivePrompt;
 
   // Audios sintéticos mediante Web Audio API
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -532,24 +219,16 @@ export default function FasePrototipadoTres({ onOpenStudio }: FasePrototipadoTre
   const keysPressed = useRef<{ [key: string]: boolean }>({});
 
   // -------------------------------------------------------------
-  // NUEVO MAPA PROCEDURAL BASADO EN GRAFOS (100x100)
+  // FUENTE ÚNICA DE VERDAD 100x100 (cells + wallBits + seenBits)
   // -------------------------------------------------------------
-  const mapGrid = useRef<number[][]>(generateWorldGrid('OFICINAS', 849204214));
-
-  // Referencias para la estática de grafos y celdas
+  const mapStateRef = useRef<GeneratedMapState | null>(null);
   const nodesRef = useRef<Record<string, GraphNode>>({});
   const edgesRef = useRef<Record<string, GraphEdge>>({});
   const roomsRef = useRef<Record<string, RoomStructure>>({});
-  const gridCellsRef = useRef<number[][]>([]); // 0=wall, 1=corridor, 2=room, 3=start, 4=blocker, 5=exit
-  const gridExploredRef = useRef<boolean[][]>([]);
-
-  // Offsets de direcciones ortogonales sismográficas
-  const dirOffsets = {
-    N: { x: 0, y: -1 },
-    S: { x: 0, y: 1 },
-    E: { x: 1, y: 0 },
-    W: { x: -1, y: 0 }
-  };
+  const cellsRef = useRef<Uint8Array>(new Uint8Array(GRID_CELL_COUNT));
+  const wallBitsRef = useRef<Uint8Array>(new Uint8Array(GRID_CELL_COUNT));
+  const wallSideCountsRef = useRef<Uint8Array>(new Uint8Array(GRID_CELL_COUNT));
+  const seenBitsRef = useRef<Uint8Array>(new Uint8Array(GRID_CELL_COUNT));
 
   // Variables de posicionamiento del jugador (inicia en el centro sismológico 40.5, 40.5)
   const playerX = useRef<number>(40.5);
@@ -640,312 +319,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
     setRadioTransmission(broadcasts[index]);
   };
 
-  // Helper de validación de pasillo
-  const canPlaceCorridorAndNode = (
-    fromNodeId: string,
-    dir: 'N' | 'S' | 'E' | 'W',
-    length: number
-  ): boolean => {
-    const fromNode = nodesRef.current[fromNodeId];
-    if (!fromNode) return false;
 
-    const fromX = fromNode.x;
-    const fromY = fromNode.y;
-    const offset = dirOffsets[dir];
-
-    let roomRadius = 0;
-    if (fromNodeId === 'start') {
-      roomRadius = 2; // start room is 5x5
-    } else if (fromNode.roomSize) {
-      const dirIsVertical = (dir === 'N' || dir === 'S');
-      const size = dirIsVertical ? fromNode.roomSize.h : fromNode.roomSize.w;
-      roomRadius = Math.floor(size / 2);
-    }
-
-    if (length <= roomRadius) {
-      return false;
-    }
-
-    for (let i = 1; i <= length; i++) {
-      const cx = fromX + offset.x * i;
-      const cy = fromY + offset.y * i;
-
-      if (cx < 3 || cx >= 97 || cy < 3 || cy >= 97) {
-        return false;
-      }
-
-      if (i <= roomRadius) {
-        continue;
-      }
-
-      if (gridCellsRef.current[cy] && gridCellsRef.current[cy][cx] !== 0) {
-        return false;
-      }
-
-      const checkOrthogonals = dir === 'N' || dir === 'S' ? ['E', 'W'] : ['N', 'S'];
-      for (const orthDir of checkOrthogonals) {
-        const orthOffset = dirOffsets[orthDir as 'N' | 'S' | 'E' | 'W'];
-        const nx = cx + orthOffset.x;
-        const ny = cy + orthOffset.y;
-        
-        const isNeighborInOwnRoom = (fromNodeId === 'start' && Math.abs(nx - fromX) <= 2 && Math.abs(ny - fromY) <= 2) ||
-          (fromNode.roomSize && Math.abs(nx - fromX) <= Math.floor(fromNode.roomSize.w / 2) && Math.abs(ny - fromY) <= Math.floor(fromNode.roomSize.h / 2));
-        
-        if (isNeighborInOwnRoom) {
-          continue;
-        }
-
-        if (gridCellsRef.current[ny] && gridCellsRef.current[ny][nx] !== 0) {
-          return false;
-        }
-      }
-    }
-
-    return true;
-  };
-
-  // Helper de validación de traslape de salas
-  const canPlaceRoom = (nodeId: string, w: number, h: number): boolean => {
-    const node = nodesRef.current[nodeId];
-    if (!node) return false;
-
-    const centerX = node.x;
-    const centerY = node.y;
-    const halfW = Math.floor(w / 2);
-    const halfH = Math.floor(h / 2);
-    const startX = centerX - halfW;
-    const endX = centerX + halfW;
-    const startY = centerY - halfH;
-    const endY = centerY + halfH;
-
-    if (startX < 3 || endX >= 97 || startY < 3 || endY >= 97) {
-      return false;
-    }
-
-    const incomingEdgeCells = new Set<string>();
-    node.connectedEdges.forEach((edgeId: string) => {
-      const edge = edgesRef.current[edgeId];
-      if (edge) {
-        edge.cells.forEach((c: any) => {
-          incomingEdgeCells.add(`${c.x},${c.y}`);
-        });
-      }
-    });
-
-    for (let y = startY; y <= endY; y++) {
-      for (let x = startX; x <= endX; x++) {
-        if (!gridCellsRef.current[y]) return false;
-        const currentTile = gridCellsRef.current[y][x];
-        if (currentTile !== 0) {
-          const isCenter = (x === centerX && y === centerY);
-          const isIncomingCorridor = incomingEdgeCells.has(`${x},${y}`);
-          if (!isCenter && !isIncomingCorridor) {
-            return false;
-          }
-        }
-      }
-    }
-    return true;
-  };
-
-  // Helper de creación de bifurcaciones
-  const sproutBranchFromNode = (
-    fromNodeId: string, 
-    rng: SeededRandom, 
-    customLength?: number
-  ): string | null => {
-    const fromNode = nodesRef.current[fromNodeId];
-    if (!fromNode) return null;
-
-    const dirs: ('N' | 'S' | 'E' | 'W')[] = ['N', 'S', 'E', 'W'];
-    for (let i = dirs.length - 1; i > 0; i--) {
-      const j = rng.nextInt(0, i);
-      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
-    }
-
-    for (const dir of dirs) {
-      const len = customLength || rng.nextInt(5, 11);
-      
-      if (canPlaceCorridorAndNode(fromNodeId, dir, len)) {
-        const offset = dirOffsets[dir];
-        const cells: { x: number; y: number }[] = [];
-        
-        for (let i = 1; i <= len; i++) {
-          const cx = fromNode.x + offset.x * i;
-          const cy = fromNode.y + offset.y * i;
-          if (gridCellsRef.current[cy] && gridCellsRef.current[cy][cx] === 0) {
-            gridCellsRef.current[cy][cx] = 1; // Walkable corridor
-          }
-          cells.push({ x: cx, y: cy });
-        }
-
-        const nX = fromNode.x + offset.x * len;
-        const nY = fromNode.y + offset.y * len;
-        if (gridCellsRef.current[nY]) {
-          gridCellsRef.current[nY][nX] = 3; 
-        }
-
-        const edgeId = `corr_${fromNodeId}_to_${nX}_${nY}`;
-        const newEdge = {
-          id: edgeId,
-          fromNodeId: fromNodeId,
-          toNodeId: `node_${nX}_${nY}`,
-          direction: dir,
-          length: len,
-          cells: cells
-        };
-
-        const newNodeId = `node_${nX}_${nY}`;
-        const newNode = {
-          id: newNodeId,
-          x: nX,
-          y: nY,
-          type: 'leaf' as const,
-          depth: fromNode.depth + 1,
-          isExpanded: false,
-          connectedEdges: [edgeId]
-        };
-
-        nodesRef.current[newNodeId] = newNode;
-        edgesRef.current[edgeId] = newEdge;
-        fromNode.connectedEdges.push(edgeId);
-
-        if (fromNode.type === 'leaf' && fromNode.connectedEdges.length > 1) {
-          fromNode.type = 'normal';
-        }
-
-        return newNodeId;
-      }
-    }
-
-    return null;
-  };
-
-  // Helper de colocación de estructuras
-  const placeStructureOnLeafNode = (nodeId: string, rng: SeededRandom): boolean => {
-    const node = nodesRef.current[nodeId];
-    if (!node || node.type === 'start' || node.type === 'exit' || node.type === 'structure') {
-      return false;
-    }
-
-    // Mezclar los templados de manera determinista basados en el generador para probar compatibilidad
-    const templatesShuffled = [...STRUCTURE_TEMPLATES];
-    for (let i = templatesShuffled.length - 1; i > 0; i--) {
-      const j = rng.nextInt(0, i);
-      const temp = templatesShuffled[i];
-      templatesShuffled[i] = templatesShuffled[j];
-      templatesShuffled[j] = temp;
-    }
-
-    // Encontrar el primer templado compatible que cumpla rigurosamente con todas las validaciones de Fase 2:
-    // - Compatibilidad con el tipo de nodo (allowedNodeTypes).
-    // - Tamaños límites de estructura (minRoomSize y maxRoomSize).
-    // - Ausencia absoluta de superposición con pasillos y otras salas (canPlaceRoom).
-    // - Prevención de semejanza consecutiva repitiendo el mismo tipo (filtro lastPlacedTemplateType).
-    let selectedTemplate: StructureTemplate | null = null;
-    for (const temp of templatesShuffled) {
-      // 1. Evitar repetición inmediata del mismo tipo de estructura si hay variedad para escoger
-      if (temp.type === lastPlacedTemplateType.current && templatesShuffled.length > 2) {
-        continue;
-      }
-      
-      // 2. Comprobar que el tipo de nodo actual es aceptado por esta estructura
-      const isNodeTypeAllowed = temp.allowedNodeTypes.includes(node.type as 'leaf' | 'normal');
-      if (!isNodeTypeAllowed) {
-        continue;
-      }
-
-      // 3. Comprobar límites de tamaño definidos
-      const isSizeWithinBounds = 
-        temp.w >= temp.minRoomSize.w && temp.w <= temp.maxRoomSize.w &&
-        temp.h >= temp.minRoomSize.h && temp.h <= temp.maxRoomSize.h;
-      if (!isSizeWithinBounds) {
-        continue;
-      }
-
-      // 4. Validar colisión física y espacial real en la cuadrícula de celdas
-      if (canPlaceRoom(nodeId, temp.w, temp.h)) {
-        selectedTemplate = temp;
-        break;
-      }
-    }
-
-    // Si falló por restricción de tipo o repetición, intentamos nuevamente de modo relajado pero sosteniendo dimensiones y colisiones
-    if (!selectedTemplate) {
-      for (const temp of templatesShuffled) {
-        const isSizeWithinBounds = 
-          temp.w >= temp.minRoomSize.w && temp.w <= temp.maxRoomSize.w &&
-          temp.h >= temp.minRoomSize.h && temp.h <= temp.maxRoomSize.h;
-        if (isSizeWithinBounds && canPlaceRoom(nodeId, temp.w, temp.h)) {
-          selectedTemplate = temp;
-          break;
-        }
-      }
-    }
-
-    if (selectedTemplate) {
-      const template = selectedTemplate;
-      lastPlacedTemplateType.current = template.type;
-
-      const halfW = Math.floor(template.w / 2);
-      const halfH = Math.floor(template.h / 2);
-      const startX = node.x - halfW;
-      const endX = node.x + halfW;
-      const startY = node.y - halfH;
-      const endY = node.y + halfH;
-
-      for (let y = startY; y <= endY; y++) {
-        for (let x = startX; x <= endX; x++) {
-          if (gridCellsRef.current[y]) {
-            gridCellsRef.current[y][x] = 2; // Special Structure floor
-          }
-        }
-      }
-
-      if (gridCellsRef.current[node.y]) {
-        gridCellsRef.current[node.y][node.x] = 3; // pivot center code
-      }
-
-      const absoluteItems = template.items.map(it => ({
-        x: node.x + it.x,
-        y: node.y + it.y,
-        char: it.char,
-        color: it.color,
-        name: it.name
-      }));
-
-      absoluteItems.forEach(it => {
-        if (it.x !== node.x || it.y !== node.y) {
-          if (gridCellsRef.current[it.y]) {
-            gridCellsRef.current[it.y][it.x] = 4; // Blocker item
-          }
-        }
-      });
-
-      const roomInstance = {
-        id: `room_${nodeId}`,
-        nodeId: nodeId,
-        x: startX,
-        y: startY,
-        w: template.w,
-        h: template.h,
-        type: template.type,
-        title: template.title,
-        description: template.desc,
-        items: absoluteItems
-      };
-
-      roomsRef.current[roomInstance.id] = roomInstance;
-
-      node.type = 'structure';
-      node.structureType = template.title;
-      node.roomSize = { w: template.w, h: template.h };
-
-      return true;
-    }
-
-    return false;
-  };
 
   // -------------------------------------------------------------
   // ACCIONES DE GENERACIÓN DE LUCES PROCEDURALES COHERENTES
@@ -1164,126 +538,36 @@ public class BiosensorVisualPerception : MonoBehaviour {
   const rebuildLiminalLevel = (seedNum: number, targetWorld: 'OFICINAS' | 'POOLROOMS' = currentWorld) => {
     setSeedRegenerationActive(true);
     triggerRadioBroadcast();
-    
+
     // Guardar el bioma en el estado principal
     setCurrentWorld(targetWorld);
 
-    // 1. Inicializar la cuadrícula de 100x100
-    const grid: number[][] = [];
-    const explored: boolean[][] = [];
-    for (let r = 0; r < 100; r++) {
-      grid.push(Array(100).fill(0));
-      explored.push(Array(100).fill(false));
-    }
-    gridCellsRef.current = grid;
-    gridExploredRef.current = explored;
-
-    nodesRef.current = {};
-    edgesRef.current = {};
-    roomsRef.current = {};
-
-    // 2. Colocar nodo inicial de control en el punto medio (40, 40)
-    const startX = 40;
-    const startY = 40;
-    const startNodeId = 'start';
-    const startNode: GraphNode = {
-      id: startNodeId,
-      x: startX,
-      y: startY,
-      type: 'start',
-      depth: 0,
-      isExpanded: true,
-      connectedEdges: []
-    };
-    nodesRef.current[startNodeId] = startNode;
-
-    // Tallar el espacio inicial protegido de 5x5
-    for (let r = startY - 2; r <= startY + 2; r++) {
-      for (let c = startX - 2; c <= startX + 2; c++) {
-        gridCellsRef.current[r][c] = 3;
-      }
-    }
-
-    // 3. Extender el grafo procedural determinista de forma masiva
-    const rng = new SeededRandom(seedNum);
-    const queue: string[] = [startNodeId];
-    let spawnedCount = 0;
-    const maxNodesToSpawn = 70; // Control de embaldosado coherente
-
-    while (queue.length > 0 && spawnedCount < maxNodesToSpawn) {
-      const currentNodeId = queue.shift()!;
-      if (!nodesRef.current[currentNodeId]) continue;
-
-      const branchesToTry = currentNodeId === 'start' ? rng.nextInt(3, 4) : rng.nextInt(1, 3);
-      for (let i = 0; i < branchesToTry; i++) {
-        const resultNodeId = sproutBranchFromNode(currentNodeId, rng);
-        if (resultNodeId) {
-          spawnedCount++;
-          queue.push(resultNodeId);
-
-          // REGLA NUEVA NUEVA: Cada 5 nodos creados por el algoritmo, se coloca una estructura especial inmediatamente para aumentar frecuencia
-          if (spawnedCount % 5 === 0) {
-            placeStructureOnLeafNode(resultNodeId, rng);
-          }
-        }
-      }
-    }
-
-    // 4. Ubicar estructuras especiales en nodos hoja aleatorios adicionales para garantizar rellenado pleno
-    const leafNodes = Object.values(nodesRef.current).filter(
-      (n: any) => n.type === 'leaf' && n.id !== 'start'
-    );
-    leafNodes.forEach((leaf: any, idx: number) => {
-      if (idx % 2 === 0) { // Mayor frecuencia para evitar el vacío
-        placeStructureOnLeafNode(leaf.id, rng);
-      }
+    // 1. Generar nivel mediante el generador procedural compartido (idéntico al simulador 2D)
+    const generated = generateProceduralMap({
+      seed: seedNum,
+      maxNodes: 70,
+      minCorridorLength: 5,
+      maxCorridorLength: 11,
+      maxBranchesPerNode: 2,
+      hallFrequency: 6,
+      pillarSpacingMin: 3,
+      pillarSpacingMax: 5,
     });
+    mapStateRef.current = generated;
+    cellsRef.current = generated.cells;
+    wallBitsRef.current = generated.wallBits;
+    wallSideCountsRef.current = generated.wallSideCounts;
+    seenBitsRef.current = generated.seenBits;
+    nodesRef.current = generated.nodes;
+    edgesRef.current = generated.edges;
+    roomsRef.current = generated.rooms;
 
-    // 5. Asignar el Portal de Salida Sismográfico en el nodo más profundo
-    const leaves = Object.values(nodesRef.current).filter((n: any) => n.type === 'leaf');
-    leaves.sort((a: any, b: any) => b.depth - a.depth);
-    const deepestNode = leaves[0] as any;
-    if (deepestNode) {
-      deepestNode.type = 'exit';
-      gridCellsRef.current[deepestNode.y][deepestNode.x] = 5; // Código de Portal de Extracción
-    }
-
-    // 6. Traducir el mapa lógico de 100x100 a bloques de Raycasting para renderizado 3D alternante
-    const finalMapGrid: number[][] = [];
-    for (let r = 0; r < 100; r++) {
-      const row: number[] = [];
-      for (let c = 0; c < 100; c++) {
-        const logicalCell = gridCellsRef.current[r][c];
-        if (logicalCell === 1 || logicalCell === 2 || logicalCell === 3 || logicalCell === 5 || logicalCell === 4) {
-          row.push(0); // Espacio transitable en Raycasting (Sin muro físico, renders decorators in 3D 2.5D instead)
-        } else {
-          // Bloque sólido determinista según biomas
-          if (targetWorld === 'OFICINAS') {
-            const cellVal = (r * c + seedNum) % 17;
-            if (cellVal === 2 && (r + c) % 4 === 0) {
-              row.push(2); // Yeso Cemento
-            } else if (cellVal === 5 && r % 3 === 0) {
-              row.push(3); // Yeso Metalizado
-            } else {
-              row.push(1); // Yeso Directo Amarillo
-            }
-          } else {
-            // POOLROOMS
-            const cellVal = (r * c + seedNum) % 13;
-            if ((cellVal === 5 || cellVal === 9) && (r + c) % 5 === 0) {
-              row.push(5); // Columnas turquesa de azulejo
-            } else {
-              row.push(4); // Bloques blancos esmaltados
-            }
-          }
-        }
-      }
-      finalMapGrid.push(row);
-    }
-    mapGrid.current = finalMapGrid;
+    const deepestNode = generated.exitNodeId
+      ? generated.nodes[generated.exitNodeId]
+      : undefined;
 
     // 7. Instanciar microfichas (notas) y disyuntores mecánicos dentro de las salas especiales ubicadas por los grafos
-    const roomsList = Object.values(roomsRef.current);
+    const roomsList = Object.values(roomsRef.current) as RoomStructure[];
     const itemsList: any[] = [];
     
     const notesSource = targetWorld === 'OFICINAS' ? [
@@ -1350,12 +634,15 @@ public class BiosensorVisualPerception : MonoBehaviour {
     
     // Spawn de notas en el centro geométrico de los primeros tres cuartos
     notesSource.forEach((note) => {
-      const room: any = roomsList[roomPointer % roomsList.length];
+      const room: RoomStructure | undefined = roomsList[roomPointer % roomsList.length];
       if (room) {
+        const node = nodesRef.current[room.nodeId];
+        const nx = node ? node.x : room.x + Math.floor(room.w / 2);
+        const ny = node ? node.y : room.y + Math.floor(room.h / 2);
         itemsList.push({
           ...note,
-          x: room.x + Math.floor(room.w / 2) + 0.5,
-          y: room.y + Math.floor(room.h / 2) + 0.5,
+          x: nx + 0.5,
+          y: ny + 0.5,
           collected: false
         });
         roomPointer++;
@@ -1364,12 +651,15 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
     // Spawn de disyuntores en el centro de los cuartos subsecuentes
     switchesSource.forEach((sw) => {
-      const room: any = roomsList[roomPointer % roomsList.length];
+      const room: RoomStructure | undefined = roomsList[roomPointer % roomsList.length];
       if (room) {
+        const node = nodesRef.current[room.nodeId];
+        const nx = node ? node.x : room.x + Math.floor(room.w / 2);
+        const ny = node ? node.y : room.y + Math.floor(room.h / 2);
         itemsList.push({
           ...sw,
-          x: room.x + Math.floor(room.w / 2) + 0.5,
-          y: room.y + Math.floor(room.h / 2) + 0.5,
+          x: nx + 0.5,
+          y: ny + 0.5,
           active: false
         });
         roomPointer++;
@@ -1421,7 +711,9 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
     // Generar luminarias en los nodos de control de las intersecciones
     (Object.values(nodesRef.current) as GraphNode[]).forEach((node) => {
-      generateLightsForNode(node, lightRng, targetWorld);
+      if (!node.sealed) {
+        generateLightsForNode(node, lightRng, targetWorld);
+      }
     });
 
     // Generar lámparas de techo o de mesa dentro de las salas especiales
@@ -1441,22 +733,33 @@ public class BiosensorVisualPerception : MonoBehaviour {
       setRadioTransmission("CASCO DE SUB-INMERSIÓN // SECTOR 04: ALBERCAS PROCEDURALES [POOLROOMS]");
     }
 
-    // 8. Re-vincular posición del jugador al centro de inducción (40.5, 40.5)
+    // 8. Re-vincular posición del jugador y reconstruir mundo 3D de forma síncrona
+    playerX.current = START_X + 0.5;
+    playerY.current = START_Y + 0.5;
+    playerAngle.current = 0;
+
+    enemyActive.current = false;
+    enemyX.current = -999;
+    enemyY.current = -999;
+
+    setIsPaused(false);
+    setParanoiaLevel(8);
+    setHeartRate(68);
+
+    engineRef.current?.rebuildWorld({
+      worldType: targetWorld,
+      cells: generated.cells,
+      wallBits: generated.wallBits,
+      wallSideCounts: generated.wallSideCounts,
+      seenBits: generated.seenBits,
+      items: itemsList,
+      physicalLights: physicalLightsRef.current,
+    });
+    engineRef.current?.setPlayerGridPosition(START_X + 0.5, START_Y + 0.5, 0);
+
     setTimeout(() => {
       setSeedRegenerationActive(false);
-      playerX.current = 40.5;
-      playerY.current = 40.5;
-      playerAngle.current = 0;
-      
-      // Spawn del Espectro DESACTIVADO POR COMPLETO SEGÚN SOLICITUD DEL USUARIO PARA EXPLORACIÓN LIBRE Y SANA
-      enemyActive.current = false;
-      enemyX.current = -999;
-      enemyY.current = -999;
-
-      setIsPaused(false);
-      setParanoiaLevel(8);
-      setHeartRate(68);
-    }, 600);
+    }, 350);
   };
 
   const handleSeedSubmit = (e: React.FormEvent) => {
@@ -1673,11 +976,12 @@ public class BiosensorVisualPerception : MonoBehaviour {
   // ACCIÓN DE INTERACCIÓN FÍSICA CON OBJETOS DEL LABERINTO
   // -------------------------------------------------------------
   const handleInteractAction = () => {
-    if (activeInteractiveId && activeInteractivePrompt) {
-      const target = itemsInteractivos.current.find(item => item.id === activeInteractiveId);
+    const targetId = activeInteractiveIdRef.current;
+    const targetPrompt = activeInteractivePromptRef.current;
+    if (targetId && targetPrompt) {
+      const target = itemsInteractivos.current.find(item => item.id === targetId);
       if (target) {
         if (target.type === 'NOTA' && !target.collected) {
-          // Leer la nota científica
           setActiveNoteText({
             title: target.title || 'REGISTRO DE CAMPO',
             category: (target as any).category || 'ASINC EXPERIMENT',
@@ -1686,15 +990,16 @@ public class BiosensorVisualPerception : MonoBehaviour {
           target.collected = true;
           setScoreItemsCollected(prev => prev + 1);
           setRadioTransmission(`SISTEMA: REGISTRO "${target.label}" SINCRONIZADO CON ÉXITO`);
+          engineRef.current?.exitPointerLock();
         } else if (target.type === 'SWITCH') {
-          // Encender disyuntor de energía
-          if (!repairedBreakers.includes(target.id)) {
+          if (!repairedBreakersRef.current.includes(target.id)) {
             target.active = true;
             playBreakerSound();
-            setRepairedBreakers(prev => [...prev, target.id]);
+            const nextBreakers = [...repairedBreakersRef.current, target.id];
+            repairedBreakersRef.current = nextBreakers;
+            setRepairedBreakers(nextBreakers);
             setRadioTransmission(`SISTEMA: REPARADO DISYUNTOR SISMOGRÁFICO "${target.label}"`);
-            
-            // Fogonazo que asusta severamente al espectro enviándolo más lejos
+
             if (enemyActive.current) {
               enemyPushedTimer.current = 150;
               enemyX.current += Math.cos(playerAngle.current + Math.PI) * 4;
@@ -1703,6 +1008,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
           }
         } else if (target.type === 'EXIT_PORTAL') {
           setGameState('VICTORY');
+          engineRef.current?.exitPointerLock();
           playBreakerSound();
           setRadioTransmission("SISTEMA: ENTRANDO EN SECUENCIA DE EXTRACCIÓN...");
         }
@@ -1710,57 +1016,57 @@ public class BiosensorVisualPerception : MonoBehaviour {
     }
   };
 
-  // -------------------------------------------------------------
-  // EVENTOS DE CONTROL DE REDIMENSIONAMIENTO DEL CANVAS
-  // -------------------------------------------------------------
+  // Liberar Pointer Lock y limpiar teclas al pausar, abrir nota o salir de PLAYING
   useEffect(() => {
-    const handleResize = () => {
-      const canvas = canvasRef.current;
-      const container = canvasContainerRef.current;
-      if (!canvas || !container) return;
-      canvas.width = container.clientWidth;
-      canvas.height = container.clientHeight;
-    };
-
-    window.addEventListener('resize', handleResize);
-    handleResize();
-
-    const observer = new ResizeObserver(() => {
-      handleResize();
-    });
-    if (canvasContainerRef.current) {
-      observer.observe(canvasContainerRef.current);
+    if (gameState !== 'PLAYING' || isPaused || activeNoteText !== null) {
+      keysPressed.current = {};
+      engineRef.current?.exitPointerLock();
     }
-
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      observer.disconnect();
-    };
-  }, [gameState, isPaused]);
+  }, [gameState, isPaused, activeNoteText]);
 
   // Teclado, pausas y atajos para ingenieros
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (gameState !== 'PLAYING') return;
       const key = e.key.toLowerCase();
+
+      if (e.key === 'L' && e.shiftKey) {
+        setShowDeveloperMeters(prev => !prev);
+        return;
+      }
+
+      if (activeNoteTextRef.current && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault();
+        setActiveNoteText(null);
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume();
+        }
+        return;
+      }
+
+      if (gameState !== 'PLAYING') {
+        if ((gameState === 'CAUGHT' || gameState === 'FALLEN' || gameState === 'VICTORY') && key === 'r') {
+          handleRestart();
+        }
+        return;
+      }
+
+      if (e.key === ' ') {
+        e.preventDefault();
+      }
+
       keysPressed.current[key] = true;
 
-      if (key === 'r') {
-        if (gameState === 'PLAYING') {
-          handleCrankFlashlight();
-        }
+      if (key === 'r' && !isPausedRef.current && !activeNoteTextRef.current) {
+        handleCrankFlashlight();
       }
-      if (key === 'f') {
+      if (key === 'f' && !isPausedRef.current && !activeNoteTextRef.current) {
         setIsFlashlightOn(prev => !prev);
       }
       if (key === 'p' || e.key === 'Escape') {
         setIsPaused(prev => !prev);
       }
-      if (key === 'e') {
+      if (key === 'e' && !isPausedRef.current && !activeNoteTextRef.current) {
         handleInteractAction();
-      }
-      if (e.key === 'L' && e.shiftKey) {
-        setShowDeveloperMeters(prev => !prev);
       }
     };
 
@@ -1771,7 +1077,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
-    
+
     if (gameState === 'PLAYING') {
       startAudioEngine();
     }
@@ -1781,7 +1087,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
       window.removeEventListener('keyup', handleKeyUp);
       stopAudioEngine();
     };
-  }, [isAudioEnabled, gameState, activeInteractiveId, activeInteractivePrompt]);
+  }, [isAudioEnabled, gameState]);
 
   // Ciclo para radio transmisiones
   useEffect(() => {
@@ -1795,235 +1101,240 @@ public class BiosensorVisualPerception : MonoBehaviour {
   }, [gameState]);
 
   // -------------------------------------------------------------
-      // VI. RENDERIZACIÓN 3D AVANZADA (Engine Refactored)
+  // MOTOR THREE.JS WEBGL REALISTA + LOOP DE SIMULACIÓN UNIFICADO
   // -------------------------------------------------------------
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const mount = threeMountRef.current;
+    if (!mount) return;
+
+    const engine = new SoftwareLiminalEngine(mount, {
+      onPointerLockChange: (locked) => setIsPointerLocked(locked),
+    });
+    engineRef.current = engine;
+
+    // Inicializar primer nivel procedural en el motor 3D de forma síncrona
+    rebuildLiminalLevel(currentSeedRef.current, currentWorldRef.current);
+
+    const handleResize = () => {
+      const w = mount.clientWidth || window.innerWidth;
+      const h = mount.clientHeight || window.innerHeight;
+      engine.resize(w, h);
+    };
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(mount);
+    window.addEventListener('resize', handleResize);
+    handleResize();
 
     let totalFrames = 0;
-    
-    const renderSceneLoop = () => {
+    let lastTime = performance.now();
+    const startTime = lastTime;
+
+    const renderSceneLoop = (now: number) => {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      const elapsed = (now - startTime) / 1000;
       totalFrames++;
 
-      // I. FISICA Y MOVIMIENTO DE JUGADOR (Con cabeceo de cámara para realismo)
-      if (gameState === 'PLAYING' && !isPaused && !activeNoteText) {
-        const isRunning = keysPressed.current['shift'];
-        const moveSpeed = isRunning ? 0.044 : 0.024;
-        const rotateSpeed = 0.038;
+      const activePlay =
+        gameStateRef.current === 'PLAYING' &&
+        !isPausedRef.current &&
+        !activeNoteTextRef.current;
 
-        let nextX = playerX.current;
-        let nextY = playerY.current;
+      // I. EXPANSIÓN FRONTERIZA ANTES DE LANZAR RAYOS (SYNC <= 28, BACKGROUND <= 40 MAX 1/FRAME)
+      const mapState = mapStateRef.current;
+      if (activePlay && mapState) {
+        const curPos = engine.getPlayerGridPosition();
+        const frontier = stepFrontierExpansion(mapState, curPos.gx, curPos.gy);
 
-        // Rotar cámara e inercia horizontal (Sway)
-        if (keysPressed.current['a'] || keysPressed.current['arrowleft']) {
-          playerAngle.current -= rotateSpeed;
-          movementSway.current = Math.max(-12, movementSway.current - 1.2);
-        } else if (keysPressed.current['d'] || keysPressed.current['arrowright']) {
-          playerAngle.current += rotateSpeed;
-          movementSway.current = Math.min(12, movementSway.current + 1.2);
-        } else {
-          movementSway.current *= 0.85; // Desvanecimiento inercia
-        }
+        if (frontier.syncExpanded + frontier.backgroundExpanded > 0) {
+          const lightExpansionRng = new SeededRandom(
+            currentSeedRef.current +
+              Math.floor(curPos.gx) * 23 +
+              Math.floor(curPos.gy) * 59 +
+              101
+          );
 
-        // Avanzar/Retroceder
-        let moved = false;
-        if (keysPressed.current['w'] || keysPressed.current['arrowup']) {
-          nextX += Math.cos(playerAngle.current) * moveSpeed;
-          nextY += Math.sin(playerAngle.current) * moveSpeed;
-          moved = true;
-        }
-        if (keysPressed.current['s'] || keysPressed.current['arrowdown']) {
-          nextX -= Math.cos(playerAngle.current) * moveSpeed;
-          nextY -= Math.sin(playerAngle.current) * moveSpeed;
-          moved = true;
-        }
+          frontier.newEdges.forEach((newEdge) => {
+            generateLightsForEdge(newEdge, lightExpansionRng, currentWorldRef.current);
+          });
+          frontier.newNodes.forEach((newNode) => {
+            generateLightsForNode(newNode, lightExpansionRng, currentWorldRef.current);
+          });
+          frontier.newRooms.forEach((newRoom) => {
+            generateLightsForRoom(newRoom, lightExpansionRng, currentWorldRef.current);
 
-        // Cabeceo de cámara (Head bobbing) al caminar
-        if (moved) {
-          const stepFrq = isRunning ? 0.26 : 0.14;
-          movementOscillation.current += stepFrq;
-          
-          // Emitir sonido sintetizado de pisada en base a la oscilación vertical
-          const currentOscSin = Math.sin(movementOscillation.current);
-          if (currentOscSin < -0.9 && lastFootstepOscillation.current >= -0.9) {
-            const currentCellX = Math.floor(playerX.current);
-            const currentCellY = Math.floor(playerY.current);
-            let pSurface = 1;
-            if (currentCellY >= 0 && currentCellY < 100 && currentCellX >= 0 && currentCellX < 100) {
-              pSurface = (mapGrid.current[currentCellY] && mapGrid.current[currentCellY][currentCellX]) || 1;
+            const roomNode = nodesRef.current[newRoom.nodeId];
+            const rx = roomNode ? roomNode.x : newRoom.x + Math.floor(newRoom.w / 2);
+            const ry = roomNode ? roomNode.y : newRoom.y + Math.floor(newRoom.h / 2);
+
+            const noteText =
+              currentWorldRef.current === 'OFICINAS'
+                ? {
+                    id: `off_procedural_${newRoom.nodeId}`,
+                    type: 'NOTA' as const,
+                    label: `REGISTRO SÍSMICO ${newRoom.nodeId.slice(-4)}`,
+                    title: 'COMPRESIÓN MODULAR EN TIEMPO REAL',
+                    category: 'A.S.I.N.C. PROCEDURAL',
+                    text: `ESTADO DE FRAGMENTO EXPANDIDO:\n\nSintonización completada en coordenadas de expansión ${rx}, ${ry}. El laberinto aumenta en consistencia sólida.`,
+                  }
+                : {
+                    id: `pool_procedural_${newRoom.nodeId}`,
+                    type: 'NOTA' as const,
+                    label: `ALBERCA EXPANDIDA ${newRoom.nodeId.slice(-4)}`,
+                    title: 'BITÁCORA SUB-ACUÁTICA DE SOPORTE',
+                    category: 'A.S.I.N.C. PROCEDURAL',
+                    text: `ESTADO DE AZULEJO ACUMULADO:\n\nFluido de filtración recirculado a la malla sismográfica en ${rx}, ${ry}. El Sector amplía sus cubas.`,
+                  };
+            itemsInteractivos.current.push({
+              ...noteText,
+              x: rx + 0.5,
+              y: ry + 0.5,
+              collected: false,
+            });
+
+            if (newRoom.items) {
+              newRoom.items.forEach((it, itIdx) => {
+                itemsInteractivos.current.push({
+                  id: `decor_${newRoom.id}_${itIdx}`,
+                  type: 'DECORATION',
+                  x: it.x + 0.5,
+                  y: it.y + 0.5,
+                  char: it.char,
+                  color: it.color,
+                  name: it.name,
+                  collected: false,
+                });
+              });
             }
+          });
+
+          if (frontier.worldDirty) {
+            engine.syncIncrementalChanges(
+              frontier.dirtyCells,
+              itemsInteractivos.current,
+              physicalLightsRef.current
+            );
+            setRadioTransmission(
+              `DETECCIÓN: ACOPLAMIENTO DE ${frontier.syncExpanded + frontier.backgroundExpanded} NUEVOS PASAJES (${frontier.dirtyCells.length} CELDAS)`
+            );
+          }
+        } else if (frontier.failedReasons.length > 0) {
+          setRadioTransmission(`AVISO SÍSMICO: ${frontier.failedReasons[0]}`);
+        }
+      }
+
+      // II. PASO DE FÍSICA, COLISIÓN CIRCULAR (r=0.25), LUCES Y RENDERIZADO DDA
+      engine.step({
+        dt,
+        elapsed,
+        isPlaying: activePlay,
+        keys: keysPressed.current,
+        cells: cellsRef.current,
+        wallBits: wallBitsRef.current,
+        wallSideCounts: wallSideCountsRef.current,
+        seenBits: seenBitsRef.current,
+        items: itemsInteractivos.current,
+        physicalLights: physicalLightsRef.current,
+        repairedBreakers: repairedBreakersRef.current,
+        isFlashlightOn: isFlashlightOnRef.current,
+        flashlightCharge: flashlightCharge.current,
+        paranoiaLevel: paranoiaLevelRef.current,
+        scanlinesActive: scanlinesActiveRef.current,
+        enemyState: {
+          active: enemyActive.current,
+          gx: enemyX.current,
+          gy: enemyY.current,
+        },
+        peerState: {
+          active: isCompSyncActiveRef.current && gameStateRef.current === 'PLAYING',
+          gx: ghostX.current,
+          gy: ghostY.current,
+        },
+        onFootstep: () => {
+          const cx = Math.floor(playerX.current);
+          const cy = Math.floor(playerY.current);
+          const pSurface =
+            cy >= 0 && cy < GRID_SIZE && cx >= 0 && cx < GRID_SIZE
+              ? cellsRef.current[cellIndex(cx, cy)]
+              : 1;
+          playFootstepSound(pSurface);
+        },
+        onJump: () => {
+          playCrankSound();
+        },
+        onLand: (impact: number) => {
+          if (impact > 1.2) {
+            const cx = Math.floor(playerX.current);
+            const cy = Math.floor(playerY.current);
+            const pSurface =
+              cy >= 0 && cy < GRID_SIZE && cx >= 0 && cx < GRID_SIZE
+                ? cellsRef.current[cellIndex(cx, cy)]
+                : 1;
             playFootstepSound(pSurface);
           }
-          lastFootstepOscillation.current = currentOscSin;
-        } else {
-          // Desvanecer cabeceo lentamente a ralentizado
-          movementOscillation.current = Math.sin(movementOscillation.current) * 0.95;
-        }
+        },
+      });
 
-        // CHECK EXPANSIÓN DINÁMICA DE LA CUADRÍCULA 100x100
+      const pos = engine.getPlayerGridPosition();
+      playerX.current = pos.gx;
+      playerY.current = pos.gy;
+      playerAngle.current = pos.angleRad;
+
+      if (activePlay) {
+        const isRunning = Boolean(keysPressed.current['shift']);
         const currentCellX = Math.floor(playerX.current);
         const currentCellY = Math.floor(playerY.current);
 
-        const leavesToExpand = Object.values(nodesRef.current).filter(
-          (n: any) => n.type === 'leaf' && !n.isExpanded
-        );
-
-        leavesToExpand.forEach((node: any) => {
-          const dxNode = node.x - playerX.current;
-          const dyNode = node.y - playerY.current;
-          const distNode = Math.sqrt(dxNode * dxNode + dyNode * dyNode);
-          if (distNode < 12) {
-            // sprout branches from this leaf node! Use a deterministic seed derived from coordinate
-            const expansionRng = new SeededRandom(currentSeed + node.x * 23 + node.y * 59);
-            const numBranches = expansionRng.nextInt(1, 2);
-            let expandedCount = 0;
-            for (let i = 0; i < numBranches; i++) {
-              const resNodeId = sproutBranchFromNode(node.id, expansionRng);
-              if (resNodeId) {
-                expandedCount++;
-
-                // Generar luces físicas coherentes para el nuevo tramo de pasillo y el nodo sismológico
-                const newEdge = (Object.values(edgesRef.current) as GraphEdge[]).find(
-                  e => e.toNodeId === resNodeId || e.fromNodeId === resNodeId
-                );
-                if (newEdge) {
-                  generateLightsForEdge(newEdge, expansionRng, currentWorld);
-                }
-                const newNode = nodesRef.current[resNodeId];
-                if (newNode) {
-                  generateLightsForNode(newNode, expansionRng, currentWorld);
-                }
-
-                if (expansionRng.next() < 0.35) {
-                  const roomAttached = placeStructureOnLeafNode(resNodeId, expansionRng);
-                  if (roomAttached) {
-                    const newRoom = roomsRef.current[`room_${resNodeId}`];
-                    if (newRoom) {
-                      // Generar luz dentro de la nueva sala especial procedural
-                      generateLightsForRoom(newRoom, expansionRng, currentWorld);
-
-                      const noteText = currentWorld === 'OFICINAS' ? {
-                        id: `off_procedural_${resNodeId}`,
-                        type: 'NOTA' as const,
-                        label: `REGISTRO SÍSMICO ${resNodeId.slice(-4)}`,
-                        title: 'COMPRESIÓN MODULAR EN TIEMPO REAL',
-                        category: 'A.S.I.N.C. PROCEDURAL',
-                        text: `ESTADO DE FRAGMENTO EXPANDIDO:\n\nSintonización completada en coordenadas de expansión ${node.x}, ${node.y}. El laberinto aumenta en consistencia sólida.`
-                      } : {
-                        id: `pool_procedural_${resNodeId}`,
-                        type: 'NOTA' as const,
-                        label: `ALBERCA EXPANDIDA ${resNodeId.slice(-4)}`,
-                        title: 'BITÁCORA SUB-ACUÁTICA DE SOPORTE',
-                        category: 'A.S.I.N.C. PROCEDURAL',
-                        text: `ESTADO DE AZULEJO ACUMULADO:\n\nFluido de filtración recirculado a la malla sismográfica en ${node.x}, ${node.y}. El Sector amplía sus cubas.`
-                      };
-                      itemsInteractivos.current.push({
-                        ...noteText,
-                        x: newRoom.x + Math.floor(newRoom.w / 2) + 0.5,
-                        y: newRoom.y + Math.floor(newRoom.h / 2) + 0.5,
-                        collected: false
-                      });
-
-                      if (newRoom.items) {
-                        newRoom.items.forEach((it: any, itIdx: number) => {
-                          itemsInteractivos.current.push({
-                            id: `decor_${newRoom.id}_${itIdx}`,
-                            type: 'DECORATION',
-                            x: it.x + 0.5,
-                            y: it.y + 0.5,
-                            char: it.char,
-                            color: it.color,
-                            name: it.name,
-                            collected: false
-                          });
-                        });
-                      }
-                    }
-                  }
-                }
-              }
-            }
-            node.isExpanded = true;
-
-            // Re-compile 3D raycasting map segments for corridors
-            for (let r = 0; r < 100; r++) {
-              for (let c = 0; c < 100; c++) {
-                const logicalCell = gridCellsRef.current[r][c];
-                if (logicalCell === 1 || logicalCell === 2 || logicalCell === 3 || logicalCell === 5 || logicalCell === 4) {
-                  mapGrid.current[r][c] = 0; // Transitable en Raycasting (mantiene colisión física real en checkWall)
-                }
-              }
-            }
-
-            if (expandedCount > 0) {
-              setRadioTransmission(`DETECCIÓN: ACOPLAMIENTO DE ${expandedCount} NUEVOS PASAJES DE COOPERACIÓN SÍSMICA`);
-            }
-          }
-        });
-
         // CHECK CONDICIÓN DE EXTRACCIÓN SISMOGRÁFICA DE SALIDA
-        if (currentCellY >= 0 && currentCellY < 100 && currentCellX >= 0 && currentCellX < 100) {
-          if (gridCellsRef.current[currentCellY] && gridCellsRef.current[currentCellY][currentCellX] === 5) {
+        if (
+          currentCellY >= 0 &&
+          currentCellY < GRID_SIZE &&
+          currentCellX >= 0 &&
+          currentCellX < GRID_SIZE
+        ) {
+          if (cellsRef.current[cellIndex(currentCellX, currentCellY)] === CELL_EXIT) {
             setGameState('VICTORY');
+            engine.exitPointerLock();
             playBreakerSound();
             setRadioTransmission("SISTEMA: ¡EXTRACCIÓN SISMOGRÁFICA SOBERANA INICIADA!");
           }
         }
 
-        // CONTROL DE CAÍDA AL RETÍCULO/ABISMO (HUECO/DECORATION)
+        // CONTROL DE CAÍDA AL RETÍCULO/ABISMO (AGUJERO 3D PROFUNDO)
         itemsInteractivos.current.forEach((it) => {
-          if (it.type === 'DECORATION' && gameState === 'PLAYING') {
+          if (it.type === 'DECORATION' && gameStateRef.current === 'PLAYING') {
             const nameLower = (it.name || '').toLowerCase();
-            const isHole = it.char === '🕳️' || nameLower.includes('agujero') || nameLower.includes('fosa') || nameLower.includes('abismo') || nameLower.includes('vacío');
+            const isHole =
+              it.char === '🕳️' ||
+              nameLower.includes('agujero') ||
+              nameLower.includes('fosa') ||
+              nameLower.includes('abismo') ||
+              nameLower.includes('vacío');
             if (isHole) {
               const dxDist = playerX.current - it.x;
               const dyDist = playerY.current - it.y;
               const distToHole = Math.sqrt(dxDist * dxDist + dyDist * dyDist);
-              if (distToHole < 0.38) { // Cercanía suficiente para caerse del borde
+              if (distToHole < 0.38) {
                 setGameState('FALLEN');
-                setRadioTransmission("ALERTA: DESORGANIZACIÓN GRAVITATORIA. DETECTADA CAÍDA LIBRE AL RETÍCULO.");
+                engine.exitPointerLock();
+                setRadioTransmission(
+                  "ALERTA: DESORGANIZACIÓN GRAVITATORIA. DETECTADA CAÍDA LIBRE AL RETÍCULO."
+                );
                 playBreakerSound();
               }
             }
           }
         });
 
-        // Colisión con el mapa base 100x100
-        const collisionBuffer = 0.25;
-        const map = mapGrid.current;
-        
-        const checkWall = (x: number, y: number) => {
-          const mapX = Math.floor(x);
-          const mapY = Math.floor(y);
-          if (mapX < 0 || mapX >= 100 || mapY < 0 || mapY >= 100) return true;
-          if (!map[mapY]) return true;
-          
-          // Bloquear colisión física contra adornos de sala (tipo lógico 4 - Blocker item)
-          const logicalVal = gridCellsRef.current[mapY] ? gridCellsRef.current[mapY][mapX] : 0;
-          if (logicalVal === 4) return true;
-
-          return map[mapY][mapX] > 0;
-        };
-
-        if (!checkWall(nextX + (nextX > playerX.current ? collisionBuffer : -collisionBuffer), playerY.current)) {
-          playerX.current = nextX;
-        }
-        if (!checkWall(playerX.current, nextY + (nextY > playerY.current ? collisionBuffer : -collisionBuffer))) {
-          playerY.current = nextY;
-        }
-
         // Batería linterna fluorescente
-        if (isFlashlightOn && flashlightCharge.current > 0) {
+        if (isFlashlightOnRef.current && flashlightCharge.current > 0) {
           flashlightCharge.current = Math.max(0, flashlightCharge.current - 0.016);
           if (totalFrames % 15 === 0) {
             setFlashlightBattery(Math.floor(flashlightCharge.current));
           }
         }
 
-        // II. ACTUALIZACIÓN DEL SISTEMA DE COHERENCIA DE ILUMINACIÓN FÍSICA PROCEDIMENTAL DETALLADA
+        // II. ACTUALIZACIÓN DE ILUMINACIÓN FÍSICA PROCEDIMENTAL
         const pX = playerX.current;
         const pY = playerY.current;
         const lightsList = Object.values(physicalLightsRef.current) as PhysicalLightFixture[];
@@ -2033,39 +1344,36 @@ public class BiosensorVisualPerception : MonoBehaviour {
         let anySparkOccurred = false;
 
         lightsList.forEach((light) => {
-          light.stateTimer += 0.016;
-          
+          light.stateTimer += dt;
+
           switch (light.flickerType) {
             case 'STABLE':
-              // Luz uniforme y estable, con ligeras fluctuaciones orgánicas de tensión de red
               light.intensity = light.baseIntensity * (0.98 + Math.sin(totalFrames * 0.22) * 0.02);
               break;
-            case 'SLOW_BZZZ':
-              // Tubos fluorescentes zumbadores: parpadeo rápido combinado con oscilación lenta
+            case 'SLOW_BZZZ': {
               const isBuzzingNow = Math.sin(totalFrames * 0.6) > 0.85;
               const buzzingState = isBuzzingNow ? 0.35 : 1.0;
               const slowGlowState = 0.82 + Math.sin(totalFrames * 0.015) * 0.15;
               light.intensity = light.baseIntensity * slowGlowState * buzzingState;
-              
+
               if (isBuzzingNow && Math.random() < 0.02 && humGain.current && audioCtxRef.current) {
                 humGain.current.gain.setValueAtTime(0.003, audioCtxRef.current.currentTime);
               }
               break;
+            }
             case 'SLOW_PULSE':
-              // Respiración de portal sismográfico o lámparas térmicas de oficinas
-              light.intensity = light.baseIntensity * (0.50 + Math.sin(light.stateTimer * 0.7) * 0.45);
+              light.intensity = light.baseIntensity * (0.5 + Math.sin(light.stateTimer * 0.7) * 0.45);
               break;
-            case 'DECAYING':
-              // Degradación de balastro electromagnético con caídas repentinas de brillo
+            case 'DECAYING': {
               const decayVal = Math.sin(light.stateTimer * 1.1) + Math.cos(light.stateTimer * 2.8);
               if (decayVal > 1.35) {
                 light.intensity = light.baseIntensity * 0.06;
               } else {
-                light.intensity = light.baseIntensity * (0.90 + Math.sin(totalFrames * 0.09) * 0.04);
+                light.intensity = light.baseIntensity * (0.9 + Math.sin(totalFrames * 0.09) * 0.04);
               }
               break;
+            }
             case 'SPARKING':
-              // Luminaria averiada que parpadea salvajemente al generar chispazos
               if (light.sparkTimer > 0) {
                 light.sparkTimer--;
                 light.intensity = light.baseIntensity * (1.1 + Math.random() * 0.7);
@@ -2085,7 +1393,6 @@ public class BiosensorVisualPerception : MonoBehaviour {
               break;
           }
 
-          // Medir proximidad para alterar sutilmente el volumen del transformador de fondo (Vibe diegética)
           const dx = light.x + 0.5 - pX;
           const dy = light.y + 0.5 - pY;
           const distSq = dx * dx + dy * dy;
@@ -2095,27 +1402,29 @@ public class BiosensorVisualPerception : MonoBehaviour {
           }
         });
 
-        // Filtrar y recolectar las luces activas cercanas al radio inmediato del jugador (15 celdas)
         activeLightsNearPlayer.current = lightsList.filter((l) => {
           const dx = l.x - pX;
           const dy = l.y - pY;
           return dx * dx + dy * dy < 225;
         });
 
-        // Mantener compatibilidad de nivel ambiental general
         if (countedNearbyLights > 0) {
-          ambientLightLevel.current = Math.min(1.0, 0.2 + (sumNearbyIntensity / countedNearbyLights) * 0.8);
+          ambientLightLevel.current = Math.min(
+            1.0,
+            0.2 + (sumNearbyIntensity / countedNearbyLights) * 0.8
+          );
         } else {
           ambientLightLevel.current = 0.2;
         }
 
-        // Dinamizar audio sutilmente según la proximidad de parpadeo eléctrico
         if (humGain.current && audioCtxRef.current) {
-          const targetVol = anySparkOccurred ? 0.025 : (0.004 + ambientLightLevel.current * 0.010);
+          const targetVol = anySparkOccurred
+            ? 0.025
+            : 0.004 + ambientLightLevel.current * 0.01;
           humGain.current.gain.setValueAtTime(targetVol, audioCtxRef.current.currentTime);
         }
 
-        // III. IA "EL OBSERVADOR FOTOSENSIBLE" (Mejorado)
+        // III. IA "EL OBSERVADOR FOTOSENSIBLE"
         if (enemyActive.current) {
           const dxToPlayer = playerX.current - enemyX.current;
           const dyToPlayer = playerY.current - enemyY.current;
@@ -2123,72 +1432,81 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
           if (distToPlayer < 0.45) {
             setGameState('CAUGHT');
+            engine.exitPointerLock();
             playCaughtSound();
           }
 
-          // Verificar si el jugador lo está mirando fijamente e iluminando directo
-          let angleToEnemy = Math.atan2(dyToPlayer, dxToPlayer);
+          const angleToEnemy = Math.atan2(dyToPlayer, dxToPlayer);
           let viewDiff = angleToEnemy - playerAngle.current;
           while (viewDiff < -Math.PI) viewDiff += Math.PI * 2;
           while (viewDiff > Math.PI) viewDiff -= Math.PI * 2;
 
-          const isDirectlyIlluminated = isFlashlightOn && (flashlightCharge.current > 0) && (Math.abs(viewDiff) < Math.PI / 10) && distToPlayer < 6.5;
+          const isDirectlyIlluminated =
+            isFlashlightOnRef.current &&
+            flashlightCharge.current > 0 &&
+            Math.abs(viewDiff) < Math.PI / 10 &&
+            distToPlayer < 6.5;
 
           if (enemyPushedTimer.current > 0) {
             enemyPushedTimer.current--;
-            // Retroceder en sentido contrario
             enemyX.current -= Math.cos(playerAngle.current) * 0.022;
             enemyY.current -= Math.sin(playerAngle.current) * 0.022;
           } else if (isDirectlyIlluminated) {
-            // El espectro parpadea con pánico y retrocede
             enemyX.current -= (dxToPlayer / distToPlayer) * 0.012;
             enemyY.current -= (dyToPlayer / distToPlayer) * 0.012;
-            
+
             if (totalFrames % 40 === 0) {
               setRadioTransmission("SISTEMA: DETECTADA INDUCCIÓN FOTÓNICA - ESPECTRO RETROCEDE");
             }
           } else {
-            // Perseguir asíncronamente: Si el usuario corre con SHIFT, acelera más
             const speedFactor = isRunning ? 1.7 : 0.95;
             enemyX.current += (dxToPlayer / distToPlayer) * enemySpeed.current * speedFactor;
             enemyY.current += (dyToPlayer / distToPlayer) * enemySpeed.current * speedFactor;
           }
-          
+
           enemyOscillation.current += 0.08;
 
-          // Modulación del susto paranoico sismográfico
           if (totalFrames % 20 === 0) {
-            const calculatedParanoia = Math.min(100, Math.max(5, Math.floor((1.2 / distToPlayer) * 85)));
+            const calculatedParanoia = Math.min(
+              100,
+              Math.max(5, Math.floor((1.2 / distToPlayer) * 85))
+            );
             setParanoiaLevel(calculatedParanoia);
             setHeartRate(62 + Math.floor(calculatedParanoia * 0.95));
 
-            // Estática de video en función de paranoia y cercanía
             if (staticGain.current && audioCtxRef.current) {
               const staticVolume = Math.min(0.09, (calculatedParanoia / 100) * 0.12);
               if (Number.isFinite(staticVolume) && Number.isFinite(audioCtxRef.current.currentTime)) {
-                staticGain.current.gain.setValueAtTime(staticVolume, audioCtxRef.current.currentTime);
+                staticGain.current.gain.setValueAtTime(
+                  staticVolume,
+                  audioCtxRef.current.currentTime
+                );
               }
             }
           }
         }
 
         // IV. MOVIMIENTO PROCEDURAL FICTICIO DEL JUGADOR MULTIJUGADOR COIL
-        if (isCompSyncActive) {
+        if (isCompSyncActiveRef.current) {
           const targetGhostX = playerX.current + Math.sin(totalFrames * 0.005) * 2.2;
           const targetGhostY = playerY.current + Math.cos(totalFrames * 0.005) * 2.2;
           ghostX.current += (targetGhostX - ghostX.current) * 0.03;
           ghostY.current += (targetGhostY - ghostY.current) * 0.03;
-          ghostAngle.current = Math.atan2(playerY.current - ghostY.current, playerX.current - ghostX.current);
+          ghostAngle.current = Math.atan2(
+            playerY.current - ghostY.current,
+            playerX.current - ghostX.current
+          );
         }
 
-        // V. VERIFFICACIÓN DE PUNTOS INTERACTIVOS CERCANOS PARA EL VISOR HÁPTICO
+        // V. VERIFICACIÓN DE PUNTOS INTERACTIVOS CERCANOS
         let closestId: string | null = null;
         let closestPrompt: string | null = null;
-        let minDist = 1.35;
+        let minDist = 1.45;
 
-        itemsInteractivos.current.forEach(item => {
-          if (item.type === 'NOTA' && item.collected) return; // Ya recogido
-          if (item.type === 'SWITCH' && repairedBreakers.includes(item.id)) return; // Ya colocado
+        itemsInteractivos.current.forEach((item) => {
+          if (item.type === 'DECORATION') return;
+          if (item.type === 'NOTA' && item.collected) return;
+          if (item.type === 'SWITCH' && repairedBreakersRef.current.includes(item.id)) return;
 
           const dxItem = item.x - playerX.current;
           const dyItem = item.y - playerY.current;
@@ -2196,904 +1514,28 @@ public class BiosensorVisualPerception : MonoBehaviour {
           if (dist < minDist) {
             minDist = dist;
             closestId = item.id;
-            closestPrompt = item.type === 'NOTA' 
-              ? `EXAMINAR ${item.label}` 
-              : item.type === 'EXIT_PORTAL'
-                ? `INGRESAR AL ${item.label} [Pulsar E]`
-                : `ACTIVAR ${item.label}`;
+            closestPrompt =
+              item.type === 'NOTA'
+                ? `EXAMINAR ${item.label}`
+                : item.type === 'EXIT_PORTAL'
+                  ? `INGRESAR AL ${item.label} [Pulsar E]`
+                  : `ACTIVAR ${item.label}`;
           }
         });
 
-        setActiveInteractiveId(closestId);
-        setActiveInteractivePrompt(closestPrompt);
-      }
-
-      // -------------------------------------------------------------
-      // VI. RENDERIZACIÓN 2.5D CON MULTI-TEXTURA PROCEDURAL Y ILUMINACIÓN
-      // -------------------------------------------------------------
-      const w = canvas.width;
-      const h = canvas.height;
-
-      // Borrado de fondo negro absoluto
-      ctx.fillStyle = '#020101'; 
-      ctx.fillRect(0, 0, w, h);
-
-      // Dibujar techo y suelo ajustado por bioma para evitar contaminación visual
-      if (currentWorld === 'POOLROOMS') {
-        // Suelo: Agua animada turquesa cristalina
-        const floorGrad = ctx.createLinearGradient(0, h / 2, 0, h);
-        floorGrad.addColorStop(0, '#032329'); // Línea de profundidad oscura
-        floorGrad.addColorStop(1, '#0c525f'); // Agua clorada reflectora
-        ctx.fillStyle = floorGrad;
-        ctx.fillRect(0, h / 2, w, h / 2);
-
-        // Ondas dinámicas senoidales horizontales para dar tridimensionalidad acuática
-        ctx.strokeStyle = 'rgba(34, 211, 238, 0.08)';
-        ctx.lineWidth = 1.8;
-        const waveSinc = totalFrames * 0.04;
-        for (let waveY = h / 2; waveY < h; waveY += 15) {
-          ctx.beginPath();
-          ctx.moveTo(0, waveY + Math.sin(waveY * 0.07 + waveSinc) * 3);
-          ctx.lineTo(w, waveY + Math.sin(waveY * 0.07 + waveSinc + Math.PI) * 3);
-          ctx.stroke();
+        if (activeInteractiveIdRef.current !== closestId) {
+          setActiveInteractiveId(closestId);
         }
-
-        // Techo: Bóveda de hospital blanca estéril con reflejo cian
-        const ceilGrad = ctx.createLinearGradient(0, 0, 0, h / 2);
-        ceilGrad.addColorStop(0, '#041113');
-        ceilGrad.addColorStop(1, '#1b3a40');
-        ctx.fillStyle = ceilGrad;
-        ctx.fillRect(0, 0, w, h / 2);
-      } else {
-        // Suelo: Alfombra mugrienta mostaza-ocre de moqueta húmeda
-        const floorGrad = ctx.createLinearGradient(0, h / 2, 0, h);
-        floorGrad.addColorStop(0, '#4a3d1c'); // Amarillo-ocre sucio oscuro
-        floorGrad.addColorStop(1, '#7a672f'); // Amarillo envejecido húmedo
-        ctx.fillStyle = floorGrad;
-        ctx.fillRect(0, h / 2, w, h / 2);
-
-        // Techo: Planchas de yeso acústicas ASINC con rejilla de metal de tubos
-        const ceilGrad = ctx.createLinearGradient(0, 0, 0, h / 2);
-        ceilGrad.addColorStop(0, '#5c4d23'); // Placas yeso mostaza sucio
-        ceilGrad.addColorStop(1, '#947e41'); // Amarillo pálido sucio
-        ctx.fillStyle = ceilGrad;
-        ctx.fillRect(0, 0, w, h / 2);
-
-        // Rejilla de plafones de techo
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
-        ctx.lineWidth = 1;
-        for (let lineY = 0; lineY < h / 2; lineY += 22) {
-          ctx.beginPath();
-          ctx.moveTo(0, lineY);
-          ctx.lineTo(w, lineY);
-          ctx.stroke();
-        }
-      }
-
-      const fov = Math.PI / 3; 
-      const columns = Math.min(240, Math.floor(w / 4.5));
-      const halfFov = fov / 2;
-      const rayStep = fov / columns;
-
-      const distToEnemyGlobal = Math.sqrt(Math.pow(playerX.current - enemyX.current, 2) + Math.pow(playerY.current - enemyY.current, 2));
-      const glitchIntensity = Math.max(0, 1 - (distToEnemyGlobal / 5.2));
-
-      // Buffer de profundidad y Cola de Renderizado Unificada
-      const depthBuffer: number[] = new Array(columns);
-      const renderQueue: { depth: number; render: () => void }[] = [];
-
-      // Helper de Proyección 3D Global optimizado
-      const project3D = (wx: number, wy: number, wz: number) => {
-        const dx = wx - playerX.current;
-        const dy = wy - playerY.current;
-        let angle = Math.atan2(dy, dx);
-        let diff = angle - playerAngle.current;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        const d = Math.sqrt(dx * dx + dy * dy);
-        const correctedD = d * Math.cos(diff);
-        if (correctedD <= 0.1) return null;
-
-        const screenX = (w / 2) + Math.tan(diff) * (w / 1.45);
-        const verticalBob = Math.sin(movementOscillation.current) * 4;
-        const screenY = (h / 2) + verticalBob + (wz * (h / correctedD));
-        return { x: screenX, y: screenY, depth: correctedD, diff };
-      };
-
-      for (let i = 0; i < columns; i++) {
-        const rawRayAngle = playerAngle.current - halfFov + i * rayStep;
-        const rayAngle = rawRayAngle + (glitchIntensity > 0.25 ? (Math.random() - 0.5) * glitchIntensity * 0.04 : 0);
-        
-        let distanceToWall = 0;
-        let hitWall = false;
-        let wallType = 1;
-        const cosRay = Math.cos(rayAngle);
-        const sinRay = Math.sin(rayAngle);
-
-        while (!hitWall && distanceToWall < 18) {
-          distanceToWall += 0.06;
-          const checkX = Math.floor(playerX.current + cosRay * distanceToWall);
-          const checkY = Math.floor(playerY.current + sinRay * distanceToWall);
-          if (checkX < 0 || checkX >= 100 || checkY < 0 || checkY >= 100) {
-            hitWall = true;
-            distanceToWall = 18;
-          } else {
-            const gridVal = (mapGrid.current[checkY] && mapGrid.current[checkY][checkX]) || 0;
-            if (gridVal > 0) {
-              hitWall = true;
-              wallType = gridVal;
-            }
-          }
-        }
-
-        const rawDistance = distanceToWall * Math.cos(rayAngle - playerAngle.current);
-        const correctedDistance = rawDistance || 0.01;
-        depthBuffer[i] = correctedDistance;
-
-        const verticalBob = Math.sin(movementOscillation.current) * 4;
-        const wallHeight = Math.min(h * 0.98, (h / correctedDistance));
-        const colWidth = w / columns;
-        const colX = i * colWidth;
-        const colY = (h - wallHeight) / 2 + verticalBob;
-
-        let rBase = 168, gBase = 152, bBase = 86;
-        if (wallType === 2) { rBase = 115; gBase = 108; bBase = 85; }
-        else if (wallType === 3) { rBase = 122; gBase = 105; bBase = 58; }
-        else if (wallType === 4) { rBase = 42;  gBase = 112; bBase = 118; }
-        else if (wallType === 5) { rBase = 22;  gBase = 138; bBase = 158; }
-
-        let wallLight = 0;
-        const hitX = playerX.current + cosRay * distanceToWall;
-        const hitY = playerY.current + sinRay * distanceToWall;
-        activeLightsNearPlayer.current.forEach((light) => {
-          const dx = light.x + 0.5 - hitX;
-          const dy = light.y + 0.5 - hitY;
-          const distSq = dx * dx + dy * dy;
-          if (distSq < 64) {
-            const falloff = 1.0 / (1.0 + 0.3 * Math.sqrt(distSq) + 0.22 * distSq);
-            wallLight += light.intensity * falloff;
-          }
-        });
-
-        const flashlightEff = isFlashlightOn ? Math.max(0.0, (1.25 - (correctedDistance / (9.2 * (flashlightCharge.current / 100))))) : 0.0;
-        const totalIntensity = Math.min(1.5, Math.max(0.18, 0.12 + flashlightEff + wallLight));
-
-        ctx.fillStyle = `rgb(${Math.floor(rBase * totalIntensity)}, ${Math.floor(gBase * totalIntensity)}, ${Math.floor(bBase * totalIntensity)})`;
-        ctx.fillRect(colX, colY, colWidth + 1.2, wallHeight);
-
-        // MOLDURAS Y ZÓCALOS 3D
-        if (wallType === 1 || wallType === 3) {
-          ctx.fillStyle = `rgb(${Math.floor(rBase * 0.4 * totalIntensity)}, ${Math.floor(gBase * 0.3 * totalIntensity)}, ${Math.floor(bBase * 0.2 * totalIntensity)})`;
-          ctx.fillRect(colX, colY + wallHeight * 0.88, colWidth + 1.2, wallHeight * 0.12);
-          ctx.fillStyle = `rgba(0,0,0,${0.2 * totalIntensity})`;
-          ctx.fillRect(colX, colY + wallHeight * 0.88, colWidth + 1.2, 1.5);
-
-          ctx.fillStyle = `rgba(0,0,0,${0.15 * totalIntensity})`;
-          ctx.fillRect(colX, colY, colWidth + 1.2, wallHeight * 0.03);
-        }
-
-        if (wallType === 4 || wallType === 5) {
-          ctx.fillStyle = `rgba(255, 255, 255, ${0.16 * totalIntensity})`;
-          ctx.fillRect(colX, colY + wallHeight * 0.5, colWidth + 1.2, Math.max(1, wallHeight * 0.02));
-          ctx.fillRect(colX, colY + wallHeight * 0.25, colWidth + 1.2, Math.max(1, wallHeight * 0.02));
-        }
-
-        const floorYStart = colY + wallHeight;
-        if (floorYStart < h && currentWorld === 'POOLROOMS') {
-          const waveReflection = Math.sin(totalFrames * 0.06 + colX * 0.15) * 14;
-          ctx.fillStyle = `rgb(${Math.floor(Math.min(255, 12 * totalIntensity + waveReflection * 0.4))}, ${Math.floor(Math.min(255, 50 * totalIntensity + waveReflection * 0.7))}, ${Math.floor(Math.min(255, 55 * totalIntensity + waveReflection))})`;
-          ctx.fillRect(colX, floorYStart, colWidth + 1.2, h - floorYStart);
+        if (activeInteractivePromptRef.current !== closestPrompt) {
+          setActiveInteractivePrompt(closestPrompt);
         }
       }
 
       // -------------------------------------------------------------
-      // VII. RENDER DE ELEMENTOS DINÁMICOS (Procesamiento de Cola)
-      // -------------------------------------------------------------
-      itemsInteractivos.current.forEach(item => {
-        if (item.type === 'NOTA' && item.collected) return;
-        if (item.type === 'SWITCH' && repairedBreakers.includes(item.id)) return;
-
-        const proj = project3D(item.x, item.y, 0.28);
-        if (!proj) return;
-
-        // Oclusión por paredes
-        const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
-        if (colIdx < 0 || colIdx >= columns || proj.depth > depthBuffer[colIdx]) return;
-
-        const itemBrightness = Math.max(0.05, 1.1 - proj.depth / 6) * ambientLightLevel.current;
-        const size = Math.min(h, h / proj.depth) * 0.38;
-
-        renderQueue.push({
-          depth: proj.depth,
-          render: () => {
-            if (item.type === 'NOTA') {
-              // PROP: CLIPBOARD 3D (Portapapeles volumétrico)
-              const thickness = 0.05;
-              const p0 = project3D(item.x - 0.2, item.y - 0.25, 0.5);
-              const p1 = project3D(item.x + 0.2, item.y - 0.25, 0.5);
-              const p2 = project3D(item.x + 0.2, item.y + 0.25, 0.5);
-              const p3 = project3D(item.x - 0.2, item.y + 0.25, 0.5);
-              
-              if (p0 && p1 && p2 && p3) {
-                ctx.fillStyle = `rgba(120, 80, 40, ${itemBrightness})`; // Madera
-                ctx.beginPath();
-                ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y);
-                ctx.fill();
-                // Papel
-                ctx.fillStyle = `rgba(240, 240, 230, ${itemBrightness})`;
-                const i = 0.05;
-                const q0 = project3D(item.x - 0.15, item.y - 0.2, 0.49);
-                const q1 = project3D(item.x + 0.15, item.y - 0.2, 0.49);
-                const q2 = project3D(item.x + 0.15, item.y + 0.2, 0.49);
-                const q3 = project3D(item.x - 0.15, item.y + 0.2, 0.49);
-                if (q0 && q1 && q2 && q3) {
-                  ctx.beginPath();
-                  ctx.moveTo(q0.x, q0.y); ctx.lineTo(q1.x, q1.y); ctx.lineTo(q2.x, q2.y); ctx.lineTo(q3.x, q3.y);
-                  ctx.fill();
-                }
-              }
-            } else if (item.type === 'SWITCH') {
-              // PROP: JUNCTION BOX 3D (Caja de conexiones con palanca)
-              const wallDir = 1; // Simplificado para prototipo
-              const b0 = project3D(item.x - 0.15, item.y, -0.1);
-              const b1 = project3D(item.x + 0.15, item.y, -0.1);
-              const b2 = project3D(item.x + 0.15, item.y, 0.2);
-              const b3 = project3D(item.x - 0.15, item.y, 0.2);
-
-              if (b0 && b1 && b2 && b3) {
-                ctx.fillStyle = `rgba(80, 80, 85, ${itemBrightness})`;
-                ctx.beginPath();
-                ctx.moveTo(b0.x, b0.y); ctx.lineTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y); ctx.lineTo(b3.x, b3.y);
-                ctx.fill();
-                // LED
-                const pulseLed = (totalFrames % 30 < 15);
-                ctx.fillStyle = pulseLed ? `rgba(34, 197, 94, ${itemBrightness * 1.3})` : `rgba(239, 68, 68, ${itemBrightness * 1.3})`;
-                const led = project3D(item.x, item.y, 0.05);
-                if (led) {
-                  ctx.beginPath(); ctx.arc(led.x, led.y, size * 0.1, 0, Math.PI * 2); ctx.fill();
-                }
-              }
-            } else if (item.type === 'EXIT_PORTAL') {
-              // PROP: RECESSED FRAME (Marco empotrado con profundidad)
-              const p0 = project3D(item.x - 0.6, item.y, -0.8);
-              const p1 = project3D(item.x + 0.6, item.y, -0.8);
-              const p2 = project3D(item.x + 0.6, item.y, 0.8);
-              const p3 = project3D(item.x - 0.6, item.y, 0.8);
-
-              if (p0 && p1 && p2 && p3) {
-                ctx.strokeStyle = `rgba(56, 189, 248, ${itemBrightness})`;
-                ctx.lineWidth = 4;
-                ctx.strokeRect(Math.min(p0.x,p3.x), Math.min(p0.y,p1.y), Math.abs(p1.x-p0.x), Math.abs(p2.y-p1.y));
-                // Brillo interno
-                const gr = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size * 1.5);
-                gr.addColorStop(0, `rgba(56, 189, 248, ${0.4 * itemBrightness})`);
-                gr.addColorStop(1, 'transparent');
-                ctx.fillStyle = gr;
-                ctx.fillRect(proj.x - size * 2, proj.y - size * 2, size * 4, size * 4);
-              }
-            } else if (item.type === 'DECORATION') {
-              const nameLower = (item.name || '').toLowerCase();
-              const isHole = item.char === '🕳️' || nameLower.includes('agujero') || nameLower.includes('fosa') || nameLower.includes('abismo') || nameLower.includes('vacío');
-              const itemColor = item.color || '#fbbf24';
-              const brightness = itemBrightness * 1.25;
-
-              if (isHole) {
-                // ==========================================
-                // ABISMO IRREGULAR 12-VÉRTICES (GEOMETRÍA REAL)
-                // ==========================================
-                ctx.save();
-                const vCount = 12;
-                const rimVerts: any[] = [];
-                const depthVerts: any[] = [];
-                let allProj = true;
-
-                for (let v = 0; v < vCount; v++) {
-                  const ang = (v / vCount) * Math.PI * 2;
-                  const noise = 0.35 + Math.sin(ang * 3 + item.x) * 0.1;
-                  const rv = project3D(item.x + Math.cos(ang) * noise, item.y + Math.sin(ang) * noise, 0.5);
-                  const dv = project3D(item.x + Math.cos(ang) * noise * 0.7, item.y + Math.sin(ang) * noise * 0.7, 2.5);
-                  if (!rv || !dv) { allProj = false; break; }
-                  rimVerts.push(rv);
-                  depthVerts.push(dv);
-                }
-
-                if (allProj) {
-                  // Fondo abisal
-                  ctx.fillStyle = '#050402';
-                  ctx.beginPath();
-                  ctx.moveTo(depthVerts[0].x, depthVerts[0].y);
-                  for (let v = 1; v < vCount; v++) ctx.lineTo(depthVerts[v].x, depthVerts[v].y);
-                  ctx.fill();
-
-                  // Taludes con degradado radial simulado
-                  for (let v = 0; v < vCount; v++) {
-                    const next = (v + 1) % vCount;
-                    const grad = ctx.createLinearGradient(rimVerts[v].x, rimVerts[v].y, depthVerts[v].x, depthVerts[v].y);
-                    grad.addColorStop(0, `rgba(30, 25, 10, ${brightness})`);
-                    grad.addColorStop(1, '#000');
-                    ctx.fillStyle = grad;
-                    ctx.beginPath();
-                    ctx.moveTo(rimVerts[v].x, rimVerts[v].y);
-                    ctx.lineTo(rimVerts[next].x, rimVerts[next].y);
-                    ctx.lineTo(depthVerts[next].x, depthVerts[next].y);
-                    ctx.lineTo(depthVerts[v].x, depthVerts[v].y);
-                    ctx.fill();
-                  }
-
-                  // Borde fracturado
-                  ctx.strokeStyle = `rgba(100, 80, 40, ${brightness})`;
-                  ctx.lineWidth = 2;
-                  ctx.beginPath();
-                  ctx.moveTo(rimVerts[0].x, rimVerts[0].y);
-                  for (let v = 1; v < vCount; v++) ctx.lineTo(rimVerts[v].x, rimVerts[v].y);
-                  ctx.closePath();
-                  ctx.stroke();
-                }
-                ctx.restore();
-
-              } else {
-                // ==========================================
-                // PROP DE DECORACIÓN VOLUMÉTRICA 3D ROTATIVA
-                // ==========================================
-                ctx.save();
-
-                // 1. Determinar tamaño, altura y estilo según el caracter e información del item
-                let dxSize = 0.5; // ancho eje x
-                let dySize = 0.5; // largo eje y
-                let zBottom = 0.5; // z = 0.5 es piso
-                let zTop = -0.15;  // altura superior
-
-                // Rotación basada establemente en sus coordenadas
-                const rotAngle = Math.sin(item.x * 23.41 + item.y * 79.13) * Math.PI;
-
-                if (item.char === '┳') { // Mesas sismográficas
-                  dxSize = 0.75;
-                  dySize = 0.75;
-                  zTop = 0.12; 
-                } else if (item.char === '█') { // Archivador alto
-                  dxSize = 0.45;
-                  dySize = 0.45;
-                  zTop = -0.45; 
-                } else if (item.char === '🪑') { // Sillas
-                  dxSize = 0.42;
-                  dySize = 0.42;
-                  zTop = 0.15;
-                } else if (item.char === '📦') { // Cajas
-                  dxSize = 0.48;
-                  dySize = 0.48;
-                  zTop = 0.05;
-                } else if (item.char === '🚐' || item.char === '🚓') { // Vehículos pesados
-                  dxSize = 0.95;
-                  dySize = 1.35;
-                  zTop = -0.35;
-                } else if (item.char === '🚧' || item.char === '🛑') { // Barreras de precaución/acceso
-                  dxSize = 0.78;
-                  dySize = 0.30;
-                  zTop = 0.08;
-                }
-
-                // Definir los 8 vértices locales
-                const localVerts = [
-                  // Piso (Z = zBottom)
-                  { x: -dxSize/2, y: -dySize/2, z: zBottom }, // 0
-                  { x: dxSize/2,  y: -dySize/2, z: zBottom }, // 1
-                  { x: dxSize/2,  y: dySize/2,  z: zBottom }, // 2
-                  { x: -dxSize/2, y: dySize/2,  z: zBottom }, // 3
-                  // Techo/Top (Z = zTop)
-                  { x: -dxSize/2, y: -dySize/2, z: zTop },    // 4
-                  { x: dxSize/2,  y: -dySize/2, z: zTop },    // 5
-                  { x: dxSize/2,  y: dySize/2,  z: zTop },    // 6
-                  { x: -dxSize/2, y: dySize/2,  z: zTop }     // 7
-                ];
-
-                // Proyectar todos los vértices del modelo local
-                const projVerts: any[] = [];
-                let skipModel = false;
-                for (let i = 0; i < 8; i++) {
-                  // Rotar punto local en su plano
-                  const rx = localVerts[i].x * Math.cos(rotAngle) - localVerts[i].y * Math.sin(rotAngle);
-                  const ry = localVerts[i].x * Math.sin(rotAngle) + localVerts[i].y * Math.cos(rotAngle);
-                  
-                  const p = project3D(rx, ry, localVerts[i].z);
-                  if (!p) {
-                    skipModel = true;
-                    break;
-                  }
-                  projVerts.push(p);
-                }
-
-                if (!skipModel && projVerts.length === 8) {
-                  // Definición de las 6 caras del cuboide
-                  const cubeFaces = [
-                    { indices: [4, 5, 6, 7], shade: 0.95, label: 'top' },
-                    { indices: [0, 1, 5, 4], shade: 0.75, label: 'norte' },
-                    { indices: [1, 2, 6, 5], shade: 0.85, label: 'este' },
-                    { indices: [2, 3, 7, 6], shade: 0.50, label: 'sur' },
-                    { indices: [3, 0, 4, 7], shade: 0.65, label: 'oeste' },
-                    { indices: [0, 3, 2, 1], shade: 0.30, label: 'bottom' }
-                  ];
-
-                  if (item.char === '┳') {
-                    // Mesa interactiva: Dibujar tapa flotante superior y 4 patas delgadas individuales
-                    const t = projVerts;
-                    ctx.fillStyle = `rgba(180, 130, 40, ${brightness * 0.9})`;
-                    ctx.strokeStyle = itemColor;
-                    ctx.lineWidth = 1.5;
-                    ctx.beginPath();
-                    ctx.moveTo(t[4].x, t[4].y);
-                    ctx.lineTo(t[5].x, t[5].y);
-                    ctx.lineTo(t[6].x, t[6].y);
-                    ctx.lineTo(t[7].x, t[7].y);
-                    ctx.closePath();
-                    ctx.fill();
-                    ctx.stroke();
-
-                    // Patas de la mesa
-                    ctx.strokeStyle = `rgba(100, 80, 40, ${brightness * 0.95})`;
-                    ctx.lineWidth = 2.2;
-                    for (let pIdx = 0; pIdx < 4; pIdx++) {
-                      ctx.beginPath();
-                      ctx.moveTo(t[4 + pIdx].x, t[4 + pIdx].y);
-                      ctx.lineTo(t[pIdx].x, t[pIdx].y);
-                      ctx.stroke();
-                    }
-
-                    ctx.fillStyle = itemColor;
-                    ctx.font = `bold ${Math.max(8, Math.floor(size * 0.16))}px "JetBrains Mono", monospace`;
-                    ctx.textAlign = 'center';
-                    ctx.fillText("MESA", (t[4].x + t[6].x)/2, (t[4].y + t[6].y)/2);
-
-                  } else if (item.char === '🪑') {
-                    const t = projVerts;
-                    // Asiento
-                    ctx.fillStyle = `rgba(56, 189, 248, ${brightness * 0.85})`;
-                    ctx.strokeStyle = '#0284c7';
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    ctx.moveTo(t[4].x, t[4].y);
-                    ctx.lineTo(t[5].x, t[5].y);
-                    ctx.lineTo(t[6].x, t[6].y);
-                    ctx.lineTo(t[7].x, t[7].y);
-                    ctx.closePath();
-                    ctx.fill();
-                    ctx.stroke();
-
-                    // Patas cortas
-                    ctx.strokeStyle = `rgba(100, 116, 139, ${brightness})`;
-                    ctx.lineWidth = 1.5;
-                    for (let pIdx = 0; pIdx < 4; pIdx++) {
-                      ctx.beginPath();
-                      ctx.moveTo(t[4 + pIdx].x, t[4 + pIdx].y);
-                      ctx.lineTo(t[pIdx].x, t[pIdx].y);
-                      ctx.stroke();
-                    }
-
-                    // Respaldo
-                    const backHeight = size * 0.4;
-                    ctx.fillStyle = `rgba(3, 105, 161, ${brightness * 0.72})`;
-                    ctx.beginPath();
-                    ctx.moveTo(t[7].x, t[7].y);
-                    ctx.lineTo(t[4].x, t[4].y);
-                    ctx.lineTo(t[4].x, t[4].y - backHeight);
-                    ctx.lineTo(t[7].x, t[7].y - backHeight);
-                    ctx.closePath();
-                    ctx.fill();
-                    ctx.stroke();
-
-                  } else {
-                    // Cuerpos sólidos multi-cara genéricos (Archivadores, Cajas, Vehículos, etc)
-                    const sortedFaces = cubeFaces.map(face => {
-                      const depths = face.indices.map(idx => projVerts[idx].depth);
-                      const avgD = depths.reduce((sum, d) => sum + d, 0) / 4;
-                      return { ...face, avgDepth: avgD };
-                    }).sort((fA, fB) => fB.avgDepth - fA.avgDepth);
-
-                    sortedFaces.forEach(face => {
-                      if (face.label === 'bottom') return; 
-
-                      ctx.beginPath();
-                      ctx.moveTo(projVerts[face.indices[0]].x, projVerts[face.indices[0]].y);
-                      for (let k = 1; k < 4; k++) {
-                        ctx.lineTo(projVerts[face.indices[k]].x, projVerts[face.indices[k]].y);
-                      }
-                      ctx.closePath();
-
-                      let fR = 217;
-                      let fG = 119;
-                      let fB = 6; 
-
-                      if (itemColor.startsWith('#')) {
-                        const parsed = parseInt(itemColor.slice(1), 16);
-                        fR = (parsed >> 16) & 255;
-                        fG = (parsed >> 8) & 255;
-                        fB = parsed & 255;
-                      }
-
-                      const finalR = Math.min(255, fR * brightness * face.shade);
-                      const finalG = Math.min(255, fG * brightness * face.shade);
-                      const finalB = Math.min(255, fB * brightness * face.shade);
-
-                      ctx.fillStyle = `rgb(${Math.floor(finalR)}, ${Math.floor(finalG)}, ${Math.floor(finalB)})`;
-                      ctx.fill();
-
-                      ctx.strokeStyle = `rgba(${Math.floor(fR)}, ${Math.floor(fG)}, ${Math.floor(fB)}, ${brightness})`;
-                      ctx.lineWidth = 1.25;
-                      ctx.stroke();
-
-                      // Detalles superficiales
-                      if (item.char === '█' && face.label !== 'top') {
-                        ctx.strokeStyle = `rgba(${Math.floor(fR*0.5)}, ${Math.floor(fG*0.5)}, ${Math.floor(fB*0.5)}, ${brightness})`;
-                        ctx.lineWidth = 1;
-                        const pY1 = (projVerts[face.indices[0]].y + projVerts[face.indices[3]].y) * 0.5;
-                        const pX1 = (projVerts[face.indices[0]].x + projVerts[face.indices[3]].x) * 0.5;
-                        const pY2 = (projVerts[face.indices[1]].y + projVerts[face.indices[2]].y) * 0.5;
-                        const pX2 = (projVerts[face.indices[1]].x + projVerts[face.indices[2]].x) * 0.5;
-                        ctx.beginPath();
-                        ctx.moveTo(pX1, pY1);
-                        ctx.lineTo(pX2, pY2);
-                        ctx.stroke();
-                      }
-                    });
-                  }
-
-                  // Escribir etiqueta técnica arriba
-                  const centerModelX = (projVerts[4].x + projVerts[6].x)/2;
-                  const topModelY = Math.min(projVerts[4].y, projVerts[5].y, projVerts[6].y, projVerts[7].y) - 6;
-                  ctx.fillStyle = `rgba(251, 191, 36, ${brightness * 0.8})`;
-                  ctx.font = `800 ${Math.max(6, Math.floor(size * 0.12))}px "JetBrains Mono", monospace`;
-                  ctx.textAlign = 'center';
-                  ctx.fillText(item.name ? item.name.toUpperCase() : "EQUIPAMIENTO", centerModelX, topModelY);
-                }
-                ctx.restore();
-              }
-            }
-          }
-        });
-      });
-
-      // -------------------------------------------------------------
-      // VII-B. RENDER DE LUMINARIAS FÍSICAS DE TECHO 3D
-      // -------------------------------------------------------------
-      activeLightsNearPlayer.current.forEach((light) => {
-        const proj = project3D(light.x + 0.5, light.y + 0.5, -0.9); // Plano techo
-        if (!proj) return;
-
-        const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
-        if (colIdx < 0 || colIdx >= columns || proj.depth > depthBuffer[colIdx]) return;
-
-        const size = Math.min(h, h / proj.depth) * 0.4;
-        const lightIntensity = light.intensity;
-
-        renderQueue.push({
-          depth: proj.depth,
-          render: () => {
-            const itemScreenX = proj.x - size / 2;
-            const itemScreenY = proj.y;
-            ctx.save();
-            if (light.type === 'PORTAL') {
-              // Núcleo de extracción sismológica (luz azul)
-              ctx.strokeStyle = `rgba(56, 189, 248, ${0.4 + lightIntensity * 0.4})`;
-              ctx.lineWidth = 3;
-              ctx.beginPath();
-              ctx.arc(itemScreenX + size / 2, itemScreenY + size * 0.2, size * 0.4, 0, Math.PI * 2);
-              ctx.stroke();
-
-              const glow = ctx.createRadialGradient(
-                itemScreenX + size / 2, itemScreenY + size * 0.2, 0,
-                itemScreenX + size / 2, itemScreenY + size * 0.2, size * 0.4
-              );
-              glow.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-              glow.addColorStop(0.3, 'rgba(56, 189, 248, 0.65)');
-              glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-              ctx.fillStyle = glow;
-              ctx.beginPath();
-              ctx.arc(itemScreenX + size / 2, itemScreenY + size * 0.2, size * 0.4, 0, Math.PI * 2);
-              ctx.fill();
-            } else if (light.type === 'LÁMPARA') {
-              // Lámpara cálida de oficina colgada por cable de red
-              ctx.fillStyle = '#222225'; // Soporte metálico
-              ctx.fillRect(itemScreenX + size * 0.42, itemScreenY, size * 0.16, size * 0.08);
-
-              ctx.strokeStyle = '#18181b'; // Cable tensor sismográfico
-              ctx.lineWidth = 1.8;
-              ctx.beginPath();
-              ctx.moveTo(itemScreenX + size * 0.5, itemScreenY + size * 0.08);
-              ctx.lineTo(itemScreenX + size * 0.5, itemScreenY + size * 0.28);
-              ctx.stroke();
-
-              if (lightIntensity > 0.05) {
-                const gr = ctx.createRadialGradient(
-                  itemScreenX + size * 0.5, itemScreenY + size * 0.36, 1,
-                  itemScreenX + size * 0.5, itemScreenY + size * 0.36, size * 0.22
-                );
-                gr.addColorStop(0, `rgba(255, 255, 255, ${lightIntensity})`);
-                gr.addColorStop(0.45, `rgba(251, 191, 36, ${0.8 * lightIntensity})`);
-                gr.addColorStop(1, 'rgba(0, 0, 0, 0)');
-                ctx.fillStyle = gr;
-                ctx.beginPath();
-                ctx.arc(itemScreenX + size * 0.5, itemScreenY + size * 0.36, size * 0.22, 0, Math.PI * 2);
-                ctx.fill();
-              } else {
-                ctx.fillStyle = '#4c4c4e'; // Bombilla fundida apagada
-                ctx.beginPath();
-                ctx.arc(itemScreenX + size * 0.5, itemScreenY + size * 0.36, size * 0.07, 0, Math.PI * 2);
-                ctx.fill();
-              }
-            } else if (light.type === 'EMERGENCIA') {
-              // Faro de emergencia de batería (Lámpara roja de aviso)
-              ctx.fillStyle = '#6f1d1d';
-              ctx.fillRect(itemScreenX + size * 0.36, itemScreenY, size * 0.28, size * 0.12);
-
-              if (lightIntensity > 0.05) {
-                const gr = ctx.createRadialGradient(
-                  itemScreenX + size * 0.5, itemScreenY + size * 0.16, 1,
-                  itemScreenX + size * 0.5, itemScreenY + size * 0.16, size * 0.22
-                );
-                gr.addColorStop(0, '#fecaca');
-                gr.addColorStop(0.4, `rgba(239, 68, 68, ${0.85 * lightIntensity})`);
-                gr.addColorStop(1, 'rgba(0, 0, 0, 0)');
-                ctx.fillStyle = gr;
-                ctx.beginPath();
-                ctx.arc(itemScreenX + size * 0.5, itemScreenY + size * 0.16, size * 0.22, 0, Math.PI * 2);
-                ctx.fill();
-              } else {
-                ctx.fillStyle = '#2d1212';
-                ctx.beginPath();
-                ctx.arc(itemScreenX + size * 0.5, itemScreenY + size * 0.16, size * 0.06, 0, Math.PI * 2);
-                ctx.fill();
-              }
-            } else if (light.type === 'DESENCHUFADO') {
-              // Cable vacío colgando suelto (luminaria rota robada o rota)
-              ctx.strokeStyle = '#3a3a3d';
-              ctx.lineWidth = 1.6;
-              ctx.beginPath();
-              ctx.moveTo(itemScreenX + size * 0.5, itemScreenY);
-              ctx.bezierCurveTo(
-                itemScreenX + size * 0.44, itemScreenY + size * 0.2,
-                itemScreenX + size * 0.54, itemScreenY + size * 0.3,
-                itemScreenX + size * 0.48, itemScreenY + size * 0.42
-              );
-              ctx.stroke();
-            } else {
-              // 'FLUORESCENTE': Carcasa 3D volumétrica
-              const baseColor = '#2d2d2f';
-              ctx.fillStyle = baseColor;
-              ctx.fillRect(itemScreenX, itemScreenY, size, size * 0.12);
-
-              // Laterales de la carcasa para volumen
-              ctx.fillStyle = '#1a1a1c';
-              ctx.fillRect(itemScreenX, itemScreenY + size * 0.1, size, 2);
-
-              if (lightIntensity > 0.05) {
-                const gr = ctx.createLinearGradient(itemScreenX, 0, itemScreenX + size, 0);
-                gr.addColorStop(0, 'rgba(255,255,255,0.2)');
-                gr.addColorStop(0.5, `rgba(255,255,255,${lightIntensity})`);
-                gr.addColorStop(1, 'rgba(255,255,255,0.2)');
-                ctx.fillStyle = gr;
-                ctx.fillRect(itemScreenX + size * 0.1, itemScreenY + size * 0.04, size * 0.8, size * 0.04);
-
-                // Glow ambiental en el techo alrededor de la lámpara
-                const glow = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size);
-                glow.addColorStop(0, `rgba(255, 255, 240, ${0.15 * lightIntensity})`);
-                glow.addColorStop(1, 'transparent');
-                ctx.fillStyle = glow;
-                ctx.fillRect(proj.x - size, proj.y - size, size * 2, size * 2);
-              }
-            }
-            ctx.restore();
-          }
-        });
-      });
-
-      // -------------------------------------------------------------
-      // VIII. RENDER DE ENTIDADES DINÁMICAS (Enemigo y Aliado)
-      // -------------------------------------------------------------
-      
-      // 1. ESPECTRO (ENTIDAD 3D)
-      if (enemyActive.current && gameState === 'PLAYING') {
-        const proj = project3D(enemyX.current, enemyY.current, 0.4);
-        if (proj) {
-          const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
-          if (colIdx >= 0 && colIdx < columns && proj.depth < depthBuffer[colIdx]) {
-            renderQueue.push({
-              depth: proj.depth,
-              render: () => {
-                const size = Math.min(h, h / proj.depth) * 1.15;
-                const floatOffset = Math.sin(enemyOscillation.current) * 9;
-                const enemyScreenX = proj.x - size / 2;
-                const enemyScreenY = proj.y - size / 2 + floatOffset;
-
-                ctx.shadowBlur = Math.max(2, 35 - proj.depth * 2.2);
-                ctx.shadowColor = currentWorld === 'POOLROOMS' ? 'rgba(6, 182, 212, 0.8)' : 'rgba(239, 68, 68, 0.75)';
-                const bodyWidth = size * 0.38 * (1.0 + Math.sin(totalFrames * 0.12) * 0.08);
-                ctx.fillStyle = currentWorld === 'POOLROOMS' ? `rgba(14, 116, 144, ${Math.max(0.4, 0.85 - proj.depth / 10)})` : `rgba(5, 5, 5, ${Math.max(0.65, 1.15 - proj.depth / 9)})`;
-
-                ctx.beginPath();
-                ctx.ellipse(enemyScreenX + size / 2, enemyScreenY + size * 0.22, bodyWidth * 0.45, size * 0.15, 0, 0, Math.PI * 2);
-                ctx.moveTo(enemyScreenX + size / 2 - bodyWidth / 2, enemyScreenY + size * 0.34);
-                ctx.lineTo(enemyScreenX + size / 2 + bodyWidth / 2, enemyScreenY + size * 0.34);
-                ctx.lineTo(enemyScreenX + size / 2 + bodyWidth * 0.8, enemyScreenY + size * 0.95);
-                ctx.lineTo(enemyScreenX + size / 2 - bodyWidth * 0.8, enemyScreenY + size * 0.95);
-                ctx.closePath();
-                ctx.fill();
-
-                // Tentáculos
-                ctx.strokeStyle = currentWorld === 'POOLROOMS' ? `rgba(6, 182, 212, ${0.85 - proj.depth / 10})` : `rgba(3, 3, 3, ${1.15 - proj.depth / 10})`;
-                ctx.lineWidth = Math.max(1.5, size * 0.025);
-                for (let t = 0; t < 5; t++) {
-                  ctx.beginPath();
-                  const startLineX = enemyScreenX + size * (0.35 + t * 0.08);
-                  const startLineY = enemyScreenY + size * 0.8;
-                  ctx.moveTo(startLineX, startLineY);
-                  ctx.quadraticCurveTo(startLineX + Math.sin(enemyOscillation.current + t) * (size * 0.12), startLineY + size * 0.15, startLineX + Math.sin(enemyOscillation.current * 1.5 + t) * (size * 0.2), startLineY + size * 0.28);
-                  ctx.stroke();
-                }
-
-                const eyeFlicker = Math.random() > 0.03;
-                if (eyeFlicker) {
-                  ctx.fillStyle = currentWorld === 'POOLROOMS' ? '#22d3ee' : '#ef4444';
-                  const eyeRadialSize = Math.max(2.5, size * 0.038);
-                  ctx.beginPath();
-                  ctx.arc(enemyScreenX + size * 0.45, enemyScreenY + size * 0.22, eyeRadialSize, 0, Math.PI * 2);
-                  ctx.arc(enemyScreenX + size * 0.55, enemyScreenY + size * 0.22, eyeRadialSize, 0, Math.PI * 2);
-                  ctx.fill();
-                }
-                ctx.shadowBlur = 0;
-              }
-            });
-          }
-        }
-      }
-
-      // 2. ALIADO Hazmat (ENTIDAD 3D)
-      if (isCompSyncActive && gameState === 'PLAYING') {
-        const proj = project3D(ghostX.current, ghostY.current, 0.4);
-        if (proj) {
-          const colIdx = Math.floor(((proj.diff + halfFov) / fov) * columns);
-          if (colIdx >= 0 && colIdx < columns && proj.depth < depthBuffer[colIdx]) {
-            renderQueue.push({
-              depth: proj.depth,
-              render: () => {
-                const size = Math.min(h, h / proj.depth) * 1.0;
-                const ghostScreenX = proj.x - size / 2;
-                const ghostScreenY = proj.y - size / 2;
-                const shadowVolume = Math.max(0.08, (1.1 - proj.depth / 8)) * ambientLightLevel.current;
-
-                const rSuit = currentWorld === 'POOLROOMS' ? 14 : 217, gSuit = currentWorld === 'POOLROOMS' ? 116 : 119, bSuit = currentWorld === 'POOLROOMS' ? 144 : 6;
-                ctx.beginPath(); ctx.fillStyle = `rgb(${rSuit * shadowVolume}, ${gSuit * shadowVolume}, ${bSuit * shadowVolume})`;
-                ctx.arc(ghostScreenX + size / 2, ghostScreenY + size * 0.25, size * 0.14, 0, Math.PI * 2); ctx.fill();
-
-                ctx.fillStyle = currentWorld === 'POOLROOMS' ? `rgb(34,197,94)` : `rgb(15,23,42)`;
-                ctx.beginPath(); ctx.ellipse(ghostScreenX + size / 2, ghostScreenY + size * 0.25, size * 0.07, size * 0.04, 0, 0, Math.PI * 2); ctx.fill();
-
-                ctx.fillStyle = currentWorld === 'POOLROOMS' ? `rgb(8,145,178)` : `rgb(200,105,4)`;
-                ctx.beginPath(); ctx.moveTo(ghostScreenX + size * 0.35, ghostScreenY + size * 0.36);
-                ctx.lineTo(ghostScreenX + size * 0.65, ghostScreenY + size * 0.36);
-                ctx.lineTo(ghostScreenX + size * 0.72, ghostScreenY + size * 0.85);
-                ctx.lineTo(ghostScreenX + size * 0.28, ghostScreenY + size * 0.85);
-                ctx.closePath(); ctx.fill();
-
-                ctx.fillStyle = 'rgba(6, 182, 212, 0.8)'; ctx.font = `bold ${Math.max(8, size * 0.12)}px monospace`; ctx.textAlign = 'center';
-                ctx.fillText(`OPERADOR_ allied`, ghostScreenX + size / 2, ghostScreenY - 10);
-              }
-            });
-          }
-        }
-      }
-
-      // --- IX. DIBUJAR BRAZO HAZMAT 3D CON SENSOR Y LINTERNA PROCEDIMENTAL ---
-      if (gameState === 'PLAYING') {
-        const swayOffsetX = movementSway.current * 1.5;
-        const bobOffsetY = Math.sin(movementOscillation.current * 2) * 6;
-
-        const handBaseX = w * 0.76 + swayOffsetX;
-        const handBaseY = h * 0.88 + bobOffsetY;
-
-        ctx.save();
-        
-        ctx.shadowBlur = isFlashlightOn ? 25 : 0;
-        ctx.shadowColor = 'rgba(251, 191, 36, 0.38)';
-
-        // 1. Dibujar el brazo manga naranja (Traje Hazmat ASINC)
-        ctx.fillStyle = '#ea580c'; // Naranja industrial
-        ctx.beginPath();
-        ctx.moveTo(handBaseX - w * 0.06, h);
-        ctx.lineTo(handBaseX + w * 0.15, h);
-        ctx.lineTo(handBaseX + w * 0.09, handBaseY + h * 0.06);
-        ctx.lineTo(handBaseX - w * 0.02, handBaseY + h * 0.08);
-        ctx.closePath();
-        ctx.fill();
-
-        // Pliegues y costuras sombreadas de la manga
-        ctx.strokeStyle = '#9a3412';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(handBaseX + w * 0.03, h);
-        ctx.quadraticCurveTo(handBaseX + w * 0.06, handBaseY + h * 0.09, handBaseX + w * 0.02, handBaseY + h * 0.07);
-        ctx.stroke();
-
-        // 2. Puño del guante protector de caucho negro
-        ctx.fillStyle = '#18181b'; // Negro
-        ctx.beginPath();
-        ctx.ellipse(handBaseX + w * 0.02, handBaseY + h * 0.05, w * 0.036, h * 0.025, Math.PI / 10, 0, Math.PI * 2);
-        ctx.fill();
-
-        // 3. Sostener dispositivo de mano (Sensor electromagnético y linterna integrada)
-        ctx.fillStyle = '#4b5563'; // Gris industrial
-        ctx.fillRect(handBaseX - w * 0.025, handBaseY - h * 0.04, w * 0.042, h * 0.08); // Cuerpo del sensor
-
-        // Pantallita sismográfica encendida en el dispositivo
-        ctx.fillStyle = '#06b6d4'; // Cyan luminoso
-        ctx.fillRect(handBaseX - w * 0.018, handBaseY - h * 0.03, w * 0.028, h * 0.034);
-
-        // Diseñar gráfica de bio-frecuencia en la pantallita
-        ctx.strokeStyle = '#0891b2';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(handBaseX - w * 0.016, handBaseY - h * 0.012);
-        ctx.lineTo(handBaseX - w * 0.01, handBaseY - h * 0.025);
-        ctx.lineTo(handBaseX - w * 0.005, handBaseY - h * 0.005);
-        ctx.lineTo(handBaseX + w * 0.005, handBaseY - h * 0.02);
-        ctx.stroke();
-
-        // Lente brillante de la linterna de tungsteno
-        ctx.fillStyle = isFlashlightOn ? '#fbbf24' : '#1f2937';
-        ctx.beginPath();
-        ctx.arc(handBaseX + w * 0.02, handBaseY - h * 0.025, w * 0.012, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.restore();
-      }
-
-      // X. PROCESAR COLA DE RENDERIZADO (Sorting por profundidad)
-      renderQueue.sort((a, b) => b.depth - a.depth);
-      renderQueue.forEach(q => q.render());
-
-      // XI. FILTRO ANALÓGICO VHS, SCANLINES Y ABERRACIÓN LUMÍNICA
-      if (scanlinesActive) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.007)';
-        for (let s = 0; s < h; s += 4) {
-          ctx.fillRect(0, s, w, 1.5);
-        }
-      }
-
-      // Grano fino aleatorio (Polvo en la lente / CRT de video casero)
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.012)';
-      for (let g = 0; g < 12; g++) {
-        ctx.fillRect(Math.random() * w, Math.random() * h, Math.random() * 80 + 10, 1.2);
-      }
-
-      // Parpadeo de estática al acercarse la presencia de terror
-      if (glitchIntensity > 0.1) {
-        ctx.fillStyle = `rgba(255, 0, 0, ${glitchIntensity * 0.05})`;
-        ctx.fillRect(0, 0, w, h);
-        
-        ctx.fillStyle = `rgba(0, 0, 0, ${glitchIntensity * 0.15})`;
-        for (let g = 0; g < 3; g++) {
-          ctx.fillRect(0, Math.random() * h, w, Math.random() * 20);
-        }
-      }
-
-      // Luz paranoica roja en los bordes de la visera del casco
-      if (paranoiaLevel > 40) {
-        const edgeIntensity = Math.min(0.68, (paranoiaLevel - 40) / 60);
-        ctx.strokeStyle = `rgba(220, 38, 38, ${edgeIntensity})`;
-        ctx.lineWidth = 14;
-        ctx.strokeRect(0, 0, w, h);
-      }
-
-      // Retícula circular diegética (HUD de la lente del casco)
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.06)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(w / 2, h / 2, Math.min(w * 0.24, h * 0.32), 0, Math.PI * 2);
-      ctx.stroke();
-
-      // -------------------------------------------------------------
-      // PLANO SISMOGRÁFICO DE NAVEGACIÓN EN TIEMPO REAL (ESTILO RADAR COMPAS DE FORTNITE)
+      // PLANO SISMOGRÁFICO DE NAVEGACIÓN EN TIEMPO REAL (RADAR COMPÁS)
       // -------------------------------------------------------------
       const minimapCanvas = minimapCanvasRef.current;
-      if (minimapCanvas && gameState === 'PLAYING' && !isPaused) {
+      if (minimapCanvas && gameStateRef.current === 'PLAYING' && !isPausedRef.current) {
         const mCtx = minimapCanvas.getContext('2d');
         if (mCtx) {
           const w_m = minimapCanvas.width;
@@ -3102,77 +1544,99 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
           const cx = w_m / 2;
           const cy = h_m / 2;
-          const radius = w_m / 2 - 4; // leave 4px for outer border
+          const radius = w_m / 2 - 4;
 
-          // Recortar en círculo para estética Fortnite pura
           mCtx.save();
           mCtx.beginPath();
           mCtx.arc(cx, cy, radius, 0, Math.PI * 2);
           mCtx.clip();
 
-          // Fondo del radar oscuro semi-transparente
           mCtx.fillStyle = 'rgba(10, 10, 12, 0.85)';
           mCtx.fillRect(0, 0, w_m, h_m);
 
-          // Renderizar celdas del laberinto rotando según la vista del jugador
           mCtx.save();
           mCtx.translate(cx, cy);
-          // Rotar en sentido opuesto al ángulo del jugador para que su frente mire siempre hacia arriba en el HUD
           mCtx.rotate(-playerAngle.current - Math.PI / 2);
 
-          const cellSize = 10; // Tamaño de cada celda de cuadrícula
-          const pX = playerX.current;
-          const pY = playerY.current;
+          const cellPx = 10;
+          const pxW = playerX.current;
+          const pyW = playerY.current;
 
-          const range = 8; // Rango visible de celdas alrededor
-          const minCol = Math.max(0, Math.floor(pX - range));
-          const maxCol = Math.min(100, Math.ceil(pX + range));
-          const minRow = Math.max(0, Math.floor(pY - range));
-          const maxRow = Math.min(100, Math.ceil(pY + range));
+          const rangeCell = 8;
+          const minCol = Math.max(0, Math.floor(pxW - rangeCell));
+          const maxCol = Math.min(GRID_SIZE, Math.ceil(pxW + rangeCell));
+          const minRow = Math.max(0, Math.floor(pyW - rangeCell));
+          const maxRow = Math.min(GRID_SIZE, Math.ceil(pyW + rangeCell));
 
           for (let rIdx = minRow; rIdx < maxRow; rIdx++) {
             for (let cIdx = minCol; cIdx < maxCol; cIdx++) {
-              const isWall = mapGrid.current[rIdx] && mapGrid.current[rIdx][cIdx] > 0;
-              let cellType = 0;
-              if (gridCellsRef.current[rIdx]) {
-                cellType = gridCellsRef.current[rIdx][cIdx] || 0;
+              const idx = cellIndex(cIdx, rIdx);
+              const cellType = cellsRef.current[idx];
+              const wb = wallBitsRef.current[idx];
+
+              const rx = (cIdx - pxW) * cellPx;
+              const ry = (rIdx - pyW) * cellPx;
+
+              if (cellType === CELL_PILLAR) {
+                mCtx.fillStyle = currentWorldRef.current === 'POOLROOMS' ? '#0e7490' : '#27272a';
+                mCtx.fillRect(rx, ry, cellPx - 0.4, cellPx - 0.4);
+              } else if (cellType === CELL_WALL) {
+                mCtx.fillStyle =
+                  currentWorldRef.current === 'POOLROOMS' ? '#164e63' : '#3f3f46';
+                mCtx.fillRect(rx, ry, cellPx - 0.4, cellPx - 0.4);
+              } else {
+                mCtx.fillStyle =
+                  currentWorldRef.current === 'POOLROOMS'
+                    ? 'rgba(21, 94, 117, 0.2)'
+                    : 'rgba(39, 39, 42, 0.35)';
+                mCtx.fillRect(rx, ry, cellPx - 0.4, cellPx - 0.4);
+
+                if (cellType === CELL_EXIT) {
+                  mCtx.fillStyle = '#0ea5e9';
+                  mCtx.fillRect(rx, ry, cellPx - 0.4, cellPx - 0.4);
+                } else if (cellType === CELL_START_NODE) {
+                  mCtx.fillStyle = '#10b981';
+                  mCtx.fillRect(rx, ry, cellPx - 0.4, cellPx - 0.4);
+                } else if (cellType === CELL_ROOM) {
+                  mCtx.fillStyle = '#b45309';
+                  mCtx.fillRect(rx, ry, cellPx - 0.4, cellPx - 0.4);
+                } else if (cellType === CELL_FURNITURE) {
+                  mCtx.fillStyle = '#78716c';
+                  mCtx.fillRect(rx + 1.5, ry + 1.5, cellPx - 3.4, cellPx - 3.4);
+                }
               }
 
-              // Coordenadas relativas al jugador en el radar
-              const rx = (cIdx - pX) * cellSize;
-              const ry = (rIdx - pY) * cellSize;
-
-              if (isWall) {
-                // Pared: Gris oscuro/turquesa según bioma
-                mCtx.fillStyle = currentWorld === 'POOLROOMS' ? '#164e63' : '#3f3f46';
-                mCtx.fillRect(rx, ry, cellSize - 0.5, cellSize - 0.5);
-              } else {
-                // Pasillo despejado: Semitransparente
-                mCtx.fillStyle = currentWorld === 'POOLROOMS' ? 'rgba(21, 94, 117, 0.2)' : 'rgba(39, 39, 42, 0.35)';
-                mCtx.fillRect(rx, ry, cellSize - 0.5, cellSize - 0.5);
-
-                // Zonas o puntos de control diegéticos
-                if (cellType === 5) { // Portal de salida final
-                  mCtx.fillStyle = '#0ea5e9';
-                  mCtx.fillRect(rx, ry, cellSize - 0.5, cellSize - 0.5);
-                } else if (cellType === 3) { // Zona de re-vinculación/Inicio
-                  mCtx.fillStyle = '#10b981';
-                  mCtx.fillRect(rx, ry, cellSize - 0.5, cellSize - 0.5);
-                } else if (cellType === 2) { // Sala Sismológica especial
-                  mCtx.fillStyle = '#b45309';
-                  mCtx.fillRect(rx, ry, cellSize - 0.5, cellSize - 0.5);
+              // Dibujar muros y tabiques de wallBits como líneas oscuras finas (sin borde rojo)
+              if (wb !== 0) {
+                mCtx.strokeStyle = '#09090b';
+                mCtx.lineWidth = 1.6;
+                mCtx.beginPath();
+                if (wb & WALL_N) {
+                  mCtx.moveTo(rx, ry);
+                  mCtx.lineTo(rx + cellPx, ry);
                 }
+                if (wb & WALL_S) {
+                  mCtx.moveTo(rx, ry + cellPx);
+                  mCtx.lineTo(rx + cellPx, ry + cellPx);
+                }
+                if (wb & WALL_W) {
+                  mCtx.moveTo(rx, ry);
+                  mCtx.lineTo(rx, ry + cellPx);
+                }
+                if (wb & WALL_E) {
+                  mCtx.moveTo(rx + cellPx, ry);
+                  mCtx.lineTo(rx + cellPx, ry + cellPx);
+                }
+                mCtx.stroke();
               }
             }
           }
 
-          // Dibujar luces físicas activas como pequeños halos relucientes en el radar
           const activeLights = Object.values(physicalLightsRef.current) as PhysicalLightFixture[];
           activeLights.forEach((light) => {
             if (light.intensity > 0.1) {
-              const lx = (light.x + 0.5 - pX) * cellSize;
-              const ly = (light.y + 0.5 - pY) * cellSize;
-              // Dibujar un pequeño punto de luz
+              const lx = (light.x + 0.5 - pxW) * cellPx;
+              const ly = (light.y + 0.5 - pyW) * cellPx;
               mCtx.fillStyle = light.color;
               mCtx.beginPath();
               mCtx.arc(lx, ly, 2, 0, Math.PI * 2);
@@ -3180,10 +1644,9 @@ public class BiosensorVisualPerception : MonoBehaviour {
             }
           });
 
-          mCtx.restore(); // Restaurar de la rotación/traslación del mapa
+          mCtx.restore();
 
-          // Dibujar el marcador del jugador en el centro (flecha que siempre apunta hacia arriba)
-          mCtx.fillStyle = '#f59e0b'; // Ámbar de sistema ASINC
+          mCtx.fillStyle = '#f59e0b';
           mCtx.shadowColor = '#f59e0b';
           mCtx.shadowBlur = 6;
           mCtx.beginPath();
@@ -3194,7 +1657,6 @@ public class BiosensorVisualPerception : MonoBehaviour {
           mCtx.fill();
           mCtx.shadowBlur = 0;
 
-          // Dibujar retículas de rango (anillos de proximidad concéntricos)
           mCtx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
           mCtx.lineWidth = 1;
           mCtx.beginPath();
@@ -3202,16 +1664,15 @@ public class BiosensorVisualPerception : MonoBehaviour {
           mCtx.arc(cx, cy, radius * 0.82, 0, Math.PI * 2);
           mCtx.stroke();
 
-          mCtx.restore(); // Quitar clip del círculo interno
+          mCtx.restore();
 
-          // Anillo o bisel exterior metálico e industrial
-          mCtx.strokeStyle = currentWorld === 'POOLROOMS' ? '#0891b2' : '#f59e0b';
+          mCtx.strokeStyle =
+            currentWorldRef.current === 'POOLROOMS' ? '#0891b2' : '#f59e0b';
           mCtx.lineWidth = 2.5;
           mCtx.beginPath();
           mCtx.arc(cx, cy, radius, 0, Math.PI * 2);
           mCtx.stroke();
 
-          // Letras de brújula cardinal rotantes en el borde exterior
           mCtx.save();
           mCtx.translate(cx, cy);
           const compassAngle = -playerAngle.current - Math.PI / 2;
@@ -3227,10 +1688,10 @@ public class BiosensorVisualPerception : MonoBehaviour {
             mCtx.fillText(label, tx, ty);
           };
 
-          drawDirections('N', 0);
-          drawDirections('E', Math.PI / 2);
-          drawDirections('S', Math.PI);
-          drawDirections('W', -Math.PI / 2);
+          drawDirections('N', -Math.PI / 2);
+          drawDirections('E', 0);
+          drawDirections('S', Math.PI / 2);
+          drawDirections('W', Math.PI);
           mCtx.restore();
         }
       }
@@ -3238,17 +1699,19 @@ public class BiosensorVisualPerception : MonoBehaviour {
       animationFrameId.current = requestAnimationFrame(renderSceneLoop);
     };
 
-    if (gameState === 'PLAYING' && !isPaused && !activeNoteText) {
-      renderSceneLoop();
-    }
+    animationFrameId.current = requestAnimationFrame(renderSceneLoop);
 
     return () => {
       if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
+      window.removeEventListener('resize', handleResize);
+      resizeObserver.disconnect();
+      engine.dispose();
+      engineRef.current = null;
     };
-  }, [gameState, isPaused, isCompSyncActive, isFlashlightOn, paranoiaLevel, scanlinesActive, activeNoteText, repairedBreakers]);
+  }, []);
 
   const handleRestart = () => {
-    rebuildLiminalLevel(Number(currentSeed));
+    rebuildLiminalLevel(Number(currentSeedRef.current), currentWorldRef.current);
     flashlightCharge.current = 100;
     setFlashlightBattery(100);
     setParanoiaLevel(8);
@@ -3260,6 +1723,11 @@ public class BiosensorVisualPerception : MonoBehaviour {
     setGameState('PLAYING');
   };
 
+
+
+
+
+
   const handleCopyCode = () => {
     navigator.clipboard.writeText(fileRegistry[selectedFile].code);
     setCopied(true);
@@ -3269,27 +1737,38 @@ public class BiosensorVisualPerception : MonoBehaviour {
   return (
     <div className="w-full h-screen relative bg-black flex flex-col overflow-hidden select-none" id="liminal-vibe-game-viewport" ref={canvasContainerRef}>
       
-      {/* 1. LIENZO NÚCLEO: RENDERIZACIÓN 2.5D REAL (Sustituye todo el fondo) */}
-      <canvas
-        ref={canvasRef}
+      {/* 1. VIEWPORT RAYCASTER 2.5D DDA (100x100 · RENDER_SCALE 0.5) */}
+      <div
+        ref={threeMountRef}
         onClick={() => {
           if (gameState === 'BOOT') {
             setGameState('PLAYING');
             startAudioEngine();
+            engineRef.current?.requestPointerLock();
+          } else if (gameState === 'PLAYING' && !isPaused && !activeNoteText) {
+            engineRef.current?.requestPointerLock();
           }
         }}
-        className="absolute inset-0 w-full h-full object-cover cursor-crosshair block bg-zinc-950"
-        id="neural-raycast-canvas"
+        className="absolute inset-0 w-full h-full cursor-crosshair bg-zinc-950"
+        id="neural-three-viewport"
       />
 
-      {/* Visor curvado de vidrio del casco Hazmat */}
+      {/* Visor curvado del casco Hazmat */}
       {helmetVisorFrame && gameState === 'PLAYING' && (
-        <div className="pointer-events-none absolute inset-0 border-[35px] border-black/80 rounded-[40px] shadow-[inset_0_0_120px_rgba(217,119,6,0.12)]"></div>
+        <div className="pointer-events-none absolute inset-0 border-[28px] border-black/75 rounded-[36px] shadow-[inset_0_0_110px_rgba(0,0,0,0.65)]"></div>
       )}
-      
-      {/* Filtro CRT integral analógico */}
-      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.22)_50%)] bg-[size:100%_4px] mix-blend-overlay"></div>
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(0,0,0,0)_30%,rgba(0,0,0,0.85)_100%)]"></div>
+
+      {/* Retícula central discreta + aviso no intrusivo de captura de ratón */}
+      {gameState === 'PLAYING' && !isPaused && !activeNoteText && (
+        <>
+          <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-amber-300/60 shadow-[0_0_6px_rgba(251,191,36,0.5)]" />
+          {!isPointerLocked && (
+            <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 bg-black/80 border border-amber-500/30 px-3 py-1 rounded text-[10px] font-mono text-amber-300/90 tracking-wider uppercase z-10">
+              Clic en escena para capturar ratón · Arrastrar o Flechas para mirar · Espacio saltar
+            </div>
+          )}
+        </>
+      )}
 
       {/* 2. HUD DIEGÉTICO E INMERSIVO (Model 10 PDS HUD) */}
       {gameState === 'PLAYING' && (
@@ -3299,21 +1778,21 @@ public class BiosensorVisualPerception : MonoBehaviour {
           <div className="flex justify-between items-start">
             
             {/* Izquierda: Bio-Monitoreo (PDS Biosensor) */}
-            <div className="flex flex-col gap-1 bg-black/75 border border-zinc-850 px-4 py-3 rounded backdrop-blur-md pointer-events-auto shadow-2xl max-w-xs transition duration-200">
-              <span className="text-[9px] text-amber-500 font-mono font-bold tracking-widest block flex items-center gap-1.5 uppercase">
-                <Activity className="h-3.5 w-3.5 text-rose-500 animate-pulse" />
+            <div className="flex flex-col gap-1 bg-black/80 border border-zinc-800 px-4 py-3 rounded pointer-events-auto shadow-2xl max-w-xs transition duration-200">
+              <span className="text-[9px] text-amber-500 font-mono font-bold tracking-widest flex items-center gap-1.5 uppercase">
+                <Activity className="h-3.5 w-3.5 text-rose-500" />
                 <span>ASINC MODEL-10 // BIO-STATUS</span>
               </span>
               <div className="flex flex-col gap-1 text-[11px] font-mono text-zinc-300 mt-1">
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-4">
                   <span>BIO-RITMO:</span>
                   <span className="text-white font-bold tracking-wide">{heartRate} BPM</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-4">
                   <span>PARANOIA:</span>
                   <span className="text-rose-400 font-bold">{paranoiaLevel}%</span>
                 </div>
-                <div className="w-full bg-zinc-950 h-1 border border-zinc-850 rounded mt-1 overflow-hidden">
+                <div className="w-full bg-zinc-950 h-1 border border-zinc-800 rounded mt-1 overflow-hidden">
                   <div 
                     className="h-full bg-rose-600 transition-all duration-300" 
                     style={{ width: `${Math.min(100, paranoiaLevel * 1.2)}%` }}
@@ -3323,8 +1802,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
             </div>
 
             {/* Centro: Transmisiones de Radio de Soporte */}
-            <div className="hidden lg:flex items-center gap-2 bg-black/80 border border-amber-500/10 px-4 py-2.5 rounded backdrop-blur-sm pr-6">
-              <Radio className="h-4 w-4 text-amber-400 animate-pulse flex-shrink-0" />
+            <div className="hidden lg:flex items-center gap-2 bg-black/85 border border-amber-500/20 px-4 py-2.5 rounded pr-6 mt-5">
+              <Radio className="h-4 w-4 text-amber-400 flex-shrink-0" />
               <div className="text-[10px] font-mono leading-tight tracking-wider text-amber-300 max-w-sm uppercase">
                 {radioTransmission}
               </div>
@@ -3333,8 +1812,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
             {/* Derecha: Red Local, Batería y Minimapa Sismográfico en tiempo real */}
             <div className="flex flex-col gap-3 items-end pointer-events-auto">
               
-              {/* Minimapa Circular (Estilo Fortnite / ASINC HUD) */}
-              <div className="relative border border-amber-500/20 bg-zinc-950/90 rounded-full p-1.5 shadow-3xl overflow-hidden backdrop-blur-md">
+              {/* Minimapa Circular */}
+              <div className="relative border border-amber-500/25 bg-zinc-950/95 rounded-full p-1.5 shadow-2xl overflow-hidden">
                 <canvas 
                   ref={minimapCanvasRef} 
                   width={128} 
@@ -3345,12 +1824,12 @@ public class BiosensorVisualPerception : MonoBehaviour {
               </div>
 
               {/* Red Local y Batería de Linterna Fluorescente */}
-              <div className="flex flex-col gap-1 bg-black/75 border border-zinc-850 px-4 py-3 rounded backdrop-blur-md shadow-2xl text-right font-mono items-end transition duration-200">
-                <span className="text-[9px] text-amber-500 font-bold block tracking-widest flex items-center gap-1.5 uppercase">
+              <div className="flex flex-col gap-1 bg-black/80 border border-zinc-800 px-4 py-3 rounded shadow-2xl text-right font-mono items-end transition duration-200">
+                <span className="text-[9px] text-amber-500 font-bold tracking-widest flex items-center gap-1.5 uppercase">
                   <Wifi className="h-3 w-3 text-cyan-400" />
                   <span>P2P NETWORK PROTOCOL</span>
                 </span>
-                <div className="flex flex-col gap-1 text-[11px] text-zinc-350 mt-1">
+                <div className="flex flex-col gap-1 text-[11px] text-zinc-300 mt-1">
                   <div className="flex items-center gap-2 justify-end">
                     <span>LINK:</span>
                     <span className={isCompSyncActive ? "text-cyan-400 font-bold" : "text-zinc-500"}>
@@ -3360,13 +1839,13 @@ public class BiosensorVisualPerception : MonoBehaviour {
                   <div className="flex flex-col gap-0.5 mt-1 items-end">
                     <div className="flex justify-between w-28 text-[10px] gap-2">
                        <span>LINTERNA:</span>
-                      <span className={`font-bold ${flashlightBattery > 25 ? "text-yellow-400" : "text-red-500 animate-pulse"}`}>
+                      <span className={`font-bold ${flashlightBattery > 25 ? "text-yellow-400" : "text-red-500"}`}>
                         {flashlightBattery > 0 ? `${flashlightBattery}%` : "VACÍO"}
                       </span>
                     </div>
                     <div className="w-28 bg-zinc-900 h-1 border border-zinc-800 rounded overflow-hidden">
                       <div 
-                        className={`h-full transition-all duration-300 ${flashlightBattery > 25 ? "bg-yellow-400" : "bg-red-500 animate-pulse"}`} 
+                        className={`h-full transition-all duration-300 ${flashlightBattery > 25 ? "bg-yellow-400" : "bg-red-500"}`} 
                         style={{ width: `${flashlightBattery}%` }} 
                       />
                     </div>
@@ -3379,8 +1858,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
           {/* HUD Central: Cuadro de Prompt Interactivo para [E] */}
           {activeInteractivePrompt && (
-            <div className="absolute top-[52%] left-1/2 -translate-x-1/2 -translate-y-1/2 bg-black/85 border border-amber-500 text-amber-400 px-5 py-3 rounded-md font-mono text-center shadow-[0_0_40px_rgba(245,158,11,0.25)] pointer-events-none select-none animate-pulse max-w-xs z-20">
-              <span className="text-[10px] text-zinc-500 block uppercase tracking-widest font-bold">INTERACTIVO DETECTADO</span>
+            <div className="absolute top-[52%] left-1/2 -translate-x-1/2 -translate-y-1/2 bg-black/90 border border-amber-500 text-amber-400 px-5 py-3 rounded-md font-mono text-center shadow-[0_0_40px_rgba(245,158,11,0.25)] pointer-events-none select-none max-w-xs z-20">
+              <span className="text-[10px] text-zinc-400 block uppercase tracking-widest font-bold">INTERACTIVO DETECTADO</span>
               <div className="text-sm font-bold uppercase tracking-wider mt-1 flex items-center justify-center gap-2 text-white">
                 <span className="bg-amber-600 px-1.5 py-0.5 rounded text-black text-xs font-black">E</span>
                 <span>{activeInteractivePrompt}</span>
@@ -3392,7 +1871,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
           <div className="flex justify-between items-end">
             
             {/* Cuadro de Información de Control y Puntuación Coleccionable */}
-            <div className="bg-black/75 border border-zinc-850 px-4 py-3 rounded backdrop-blur-md pointer-events-auto text-[11px] font-mono text-zinc-300 space-y-2 max-w-xs shadow-2xl">
+            <div className="bg-black/80 border border-zinc-800 px-4 py-3 rounded pointer-events-auto text-[11px] font-mono text-zinc-300 space-y-2 max-w-xs shadow-2xl">
               <div className="flex justify-between items-center border-b border-zinc-800 pb-1">
                 <span className="text-[9px] text-amber-500 font-bold uppercase tracking-wider">GUÍA EN OPERACIÓN</span>
                 <span className="bg-amber-950 px-1.5 py-0.5 rounded text-[9.5px] border border-amber-800 text-amber-400 font-bold">
@@ -3400,17 +1879,17 @@ public class BiosensorVisualPerception : MonoBehaviour {
                 </span>
               </div>
               <p className="leading-tight text-zinc-400 text-[10px]">
-                Mover: <strong className="text-white">W A S D</strong> / Flechas.<br />
-                Correr (Aumenta ruido): <strong className="text-cyan-400">SHIFT</strong>.<br />
+                Mover: <strong className="text-white">W A S D</strong> · Saltar: <strong className="text-white">ESPACIO</strong>.<br />
+                Correr: <strong className="text-cyan-400">SHIFT</strong> · Mirar: <strong className="text-white">Ratón / Flechas</strong>.<br />
                 Interactuar: <strong className="text-amber-400">E</strong> sobre registros / disyuntores.
               </p>
               <div className="flex gap-2 pt-1 border-t border-zinc-900">
                 <button
                   onClick={handleCrankFlashlight}
-                  className="flex items-center gap-1.5 px-2 py-1 bg-amber-950/20 hover:bg-amber-950/40 text-amber-500 border border-amber-900/40 rounded text-[9px] transition font-bold uppercase tracking-wider cursor-pointer"
+                  className="flex items-center gap-1.5 px-2 py-1 bg-amber-950/30 hover:bg-amber-950/50 text-amber-500 border border-amber-900/50 rounded text-[9px] transition font-bold uppercase tracking-wider cursor-pointer"
                   title="Dar cuerda manual a la dinamo"
                 >
-                  <BatteryCharging className="h-3.5 w-3.5 animate-pulse" />
+                  <BatteryCharging className="h-3.5 w-3.5" />
                   <span>Dinamo [R]</span>
                 </button>
                 <button
@@ -3437,8 +1916,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
           {/* Estado crítico visual de sismo */}
           {paranoiaLevel > 45 && (
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-red-950/85 border-2 border-red-800 text-red-100 px-6 py-4 rounded font-mono text-center shadow-[0_0_60px_rgba(239,68,68,0.45)] animate-pulse pointer-events-none select-none max-w-xs">
-              <ShieldAlert className="h-7 w-7 text-red-500 mx-auto mb-1 animate-bounce" />
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-red-950/90 border-2 border-red-800 text-red-100 px-6 py-4 rounded font-mono text-center shadow-[0_0_60px_rgba(239,68,68,0.45)] pointer-events-none select-none max-w-xs">
+              <ShieldAlert className="h-7 w-7 text-red-500 mx-auto mb-1" />
               <div className="text-[11px] font-bold uppercase tracking-widest">NIVEL DE PARANOIA CRÍTICO</div>
               <div className="text-[9px] text-red-400 mt-0.5 uppercase">Efecto Glitch de Video VHS detectado</div>
             </div>
@@ -3450,13 +1929,13 @@ public class BiosensorVisualPerception : MonoBehaviour {
       {/* 3. MENU DE INICIO INTERACTIVO (BOOT SYSTEM 1989) */}
       {gameState === 'BOOT' && (
         <div className="absolute inset-x-0 inset-y-0 bg-[#020101] flex flex-col items-center justify-center p-6 select-none z-30" id="intro-screen">
-          <div className="w-full max-w-2xl space-y-8 relative border border-zinc-850 px-8 py-10 rounded bg-[#010204]/98 shadow-[0_0_120px_rgba(251,191,36,0.08)]">
+          <div className="w-full max-w-2xl space-y-8 relative border border-zinc-800 px-8 py-10 rounded bg-[#050608] shadow-[0_0_120px_rgba(251,191,36,0.08)]">
             <div className="absolute -top-3 left-6 bg-black px-2.5 py-0.5 border border-zinc-800 text-[8.5px] font-mono text-amber-500 tracking-widest font-black uppercase">
               A.S.I.N.C. COCKPIT // V3.2-SECURE
             </div>
             
             <div className="text-center space-y-1">
-              <span className="text-amber-500 h-8 w-8 mx-auto animate-pulse block font-bold text-2xl font-mono">▲</span>
+              <span className="text-amber-500 h-8 w-8 mx-auto block font-bold text-2xl font-mono">▲</span>
               <h1 className="text-white text-3xl font-black tracking-[0.22em] font-mono uppercase">ECHOES OF LIMINALITY</h1>
               <span className="text-[9px] font-mono text-zinc-500 max-w-md mx-auto block uppercase tracking-[0.25em]">
                 DISPOSITIVO DE COMPRESIÓN SENSORIAL DIEGÉTICO MODELO 10
@@ -3464,7 +1943,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
             </div>
 
             <p className="text-zinc-400 text-[11px] font-mono leading-relaxed max-w-xl mx-auto text-center">
-              Inserción física en coordenadas no euidianas deterministas. Las expediciones locales exigen recuperar tres microfichas magnéticas de registro científico y restaurar los disyuntores sismográficos síncronos de pared. Evite el contacto visual con las manifestaciones fotosensibles.
+              Inserción física en coordenadas no euclidianas deterministas. Las expediciones locales exigen recuperar tres microfichas magnéticas de registro científico y restaurar los disyuntores sismográficos síncronos de pared. Evite las fosas abisales y las manifestaciones fotosensibles.
             </p>
 
             {onOpenStudio && (
@@ -3476,11 +1955,11 @@ public class BiosensorVisualPerception : MonoBehaviour {
                   ★ SISTEMA DE GRAFOS COMPILADOS REVELADOS EN 2D
                 </span>
                 <p className="text-zinc-400 text-[9px] font-mono leading-relaxed max-w-md mx-auto">
-                  La simulación contiene el algoritmo de crecimiento en cuadrícula de pasillos limitados con habitaciones especiales elegidas cada 7 pasillos en nodos hoja desocupados.
+                  La simulación contiene el algoritmo de crecimiento en cuadrícula de pasillos limitados con habitaciones especiales elegidas cada 5 pasillos en nodos hoja desocupados.
                 </p>
                 <button
                   onClick={onOpenStudio}
-                  className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-mono text-[10px] font-bold tracking-widest transition duration-200 rounded uppercase cursor-pointer flex items-center justify-center gap-1.5 mx-auto shadow-md animate-pulse"
+                  className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-mono text-[10px] font-bold tracking-widest transition duration-200 rounded uppercase cursor-pointer flex items-center justify-center gap-1.5 mx-auto shadow-md"
                 >
                   <span>INICIAR SIMULACIÓN DE GRAFO EN CUADRÍCULA 2D</span>
                   <span>▶</span>
@@ -3499,6 +1978,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
                     rebuildLiminalLevel(currentSeed, 'OFICINAS');
                     setGameState('PLAYING');
                     startAudioEngine();
+                    engineRef.current?.requestPointerLock();
                   }}
                   className="group relative flex flex-col items-start px-5 py-4 bg-amber-950/10 hover:bg-amber-950/20 border border-amber-950/60 hover:border-amber-500 text-left rounded transition-all duration-300 cursor-pointer shadow-md hover:shadow-amber-500/5"
                 >
@@ -3521,6 +2001,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
                     rebuildLiminalLevel(currentSeed, 'POOLROOMS');
                     setGameState('PLAYING');
                     startAudioEngine();
+                    engineRef.current?.requestPointerLock();
                   }}
                   className="group relative flex flex-col items-start px-5 py-4 bg-cyan-950/10 hover:bg-cyan-950/20 border border-cyan-950/60 hover:border-cyan-400 text-left rounded transition-all duration-300 cursor-pointer shadow-md hover:shadow-cyan-400/5"
                 >
@@ -3529,7 +2010,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
                     <span className="bg-cyan-500/10 px-1.5 py-0.5 rounded text-[8px] font-black text-cyan-400 border border-cyan-400/20 uppercase">POOLROOMS</span>
                   </div>
                   <p className="text-zinc-400 text-[9.5px] leading-relaxed font-mono mt-1.5 pl-0.5">
-                    Azulejos blancos esmaltados, aguas templadas cloradas con reverberación sónica acuática profunda. La entidad asume las propiedades físicas de un espectro líquido.
+                    Azulejos blancos esmaltados, aguas templadas cloradas con reflejos acuáticos y reverberación profunda. La entidad asume las propiedades de un espectro líquido.
                   </p>
                   <div className="text-[9px] font-black font-mono text-cyan-400/80 mt-3 group-hover:text-cyan-300 uppercase flex items-center gap-1">
                     <span>VINCULAR VISOR DE POOLROOMS</span> <span className="text-xs transition-transform group-hover:translate-x-1">→</span>
@@ -3549,10 +2030,10 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
       {/* 4. MENÚ DE MUERTE INTEGRAL (ANOMALÍA DETECTADA) */}
       {gameState === 'CAUGHT' && (
-        <div className="absolute inset-x-0 inset-y-0 bg-black/95 backdrop-blur-md flex flex-col items-center justify-center p-6 select-none z-40 animate-fade-in" id="death-screen">
-          <div className="max-w-md space-y-6 text-center border border-red-900/60 p-8 rounded bg-zinc-950/90 shadow-[0_0_80px_rgba(239,68,68,0.3)]">
-            <h1 className="text-red-600 text-2xl font-black tracking-widest uppercase font-mono animate-pulse">
-              COLISIÓN CON ANOMALÍA espectral
+        <div className="absolute inset-x-0 inset-y-0 bg-black/95 flex flex-col items-center justify-center p-6 select-none z-40" id="death-screen">
+          <div className="max-w-md space-y-6 text-center border border-red-900/60 p-8 rounded bg-zinc-950 shadow-[0_0_80px_rgba(239,68,68,0.3)]">
+            <h1 className="text-red-600 text-2xl font-black tracking-widest uppercase font-mono">
+              COLISIÓN CON ANOMALÍA ESPECTRAL
             </h1>
             
             <div className="text-xs font-mono text-zinc-400 leading-relaxed space-y-3">
@@ -3577,8 +2058,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
       {/* 4-B. MENÚ DE CAÍDA AL RETÍCULO (GRAVEDAD ANÓMALA) */}
       {gameState === 'FALLEN' && (
-        <div className="absolute inset-x-0 inset-y-0 bg-black/95 backdrop-blur-md flex flex-col items-center justify-center p-6 select-none z-40 animate-fade-in" id="fallen-screen">
-          <div className="max-w-md space-y-6 text-center border border-amber-900/60 p-8 rounded bg-zinc-950/90 shadow-[0_0_80px_rgba(245,158,11,0.3)] animate-pulse">
+        <div className="absolute inset-x-0 inset-y-0 bg-black/95 flex flex-col items-center justify-center p-6 select-none z-40" id="fallen-screen">
+          <div className="max-w-md space-y-6 text-center border border-amber-900/60 p-8 rounded bg-zinc-950 shadow-[0_0_80px_rgba(245,158,11,0.3)]">
             <h1 className="text-amber-500 text-2xl font-black tracking-widest uppercase font-mono">
               FALLO GRAVEDAD: CAÍDA AL RETÍCULO
             </h1>
@@ -3603,10 +2084,55 @@ public class BiosensorVisualPerception : MonoBehaviour {
         </div>
       )}
 
+      {/* 4-C. MENÚ DE EXTRACCIÓN EXITOSA (VICTORY) */}
+      {gameState === 'VICTORY' && (
+        <div className="absolute inset-x-0 inset-y-0 bg-black/95 flex flex-col items-center justify-center p-6 select-none z-40" id="victory-screen">
+          <div className="max-w-md space-y-6 text-center border border-sky-700/60 p-8 rounded bg-zinc-950 shadow-[0_0_90px_rgba(56,189,248,0.28)]">
+            <h1 className="text-sky-400 text-2xl font-black tracking-widest uppercase font-mono">
+              EXTRACCIÓN SISMOGRÁFICA COMPLETADA
+            </h1>
+
+            <div className="text-xs font-mono text-zinc-300 leading-relaxed space-y-3">
+              <p>Has alcanzado el portal de retorno desde el sector procedural {currentWorld}.</p>
+              <div className="p-3 bg-black/80 border border-zinc-800 rounded text-[10px] text-zinc-300 text-left space-y-1">
+                <div className="flex justify-between">
+                  <span>Registros recuperados:</span>
+                  <span className="text-amber-400 font-bold">{scoreItemsCollected}/3</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Disyuntores estabilizados:</span>
+                  <span className="text-emerald-400 font-bold">{repairedBreakers.length}/2</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Coordenada cuántica:</span>
+                  <span className="text-sky-400 font-bold">{currentSeed}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-2">
+              <button
+                onClick={handleRestart}
+                className="px-6 py-3 bg-gradient-to-r from-sky-700 to-cyan-600 hover:from-sky-600 hover:to-cyan-500 text-white rounded text-xs font-bold font-mono tracking-widest transition duration-200 cursor-pointer uppercase flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Nueva Inmersión (Teclado [R])</span>
+              </button>
+              <button
+                onClick={() => setGameState('BOOT')}
+                className="px-6 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 rounded text-[10px] font-bold font-mono tracking-widest transition cursor-pointer uppercase"
+              >
+                Volver al Selector de Bioma
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* --- VISOR DIEGÉTICO DE NOTAS Y REGISTROS EN EL CASCO --- */}
       {activeNoteText && (
-        <div className="absolute inset-0 bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-6 select-none z-50">
-          <div className="w-full max-w-lg bg-zinc-950/95 border-2 border-amber-600 rounded-lg p-6 shadow-[0_0_80px_rgba(245,158,11,0.2)] font-mono space-y-5">
+        <div className="absolute inset-0 bg-black/92 flex flex-col items-center justify-center p-6 select-none z-50">
+          <div className="w-full max-w-lg bg-zinc-950 border-2 border-amber-600 rounded-lg p-6 shadow-[0_0_80px_rgba(245,158,11,0.2)] font-mono space-y-5">
             <div className="flex justify-between items-center border-b border-amber-800 pb-2 text-amber-500">
               <div className="flex items-center gap-2">
                 <BookOpen className="h-4.5 w-4.5 text-amber-500" />
@@ -3643,8 +2169,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
       {/* 5. MENÚ DE CONFIGURACIÓN DEL TRAJE (PAUSA DIEGÉTICA COMPLETA) */}
       {isPaused && gameState === 'PLAYING' && (
-        <div className="absolute inset-0 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 select-none z-50">
-          <div className="w-full max-w-md bg-zinc-950 border border-zinc-850 rounded shadow-3xl overflow-hidden font-mono text-xs">
+        <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center p-6 select-none z-50">
+          <div className="w-full max-w-md bg-zinc-950 border border-zinc-800 rounded shadow-2xl overflow-hidden font-mono text-xs">
             
             {/* Cabecera ASINC */}
             <div className="bg-zinc-900 px-4 py-3 border-b border-zinc-800 flex justify-between items-center">
@@ -3753,15 +2279,15 @@ public class BiosensorVisualPerception : MonoBehaviour {
                     style={{ gridTemplateColumns: 'repeat(15, minmax(0, 1fr))' }}
                   >
                     {(() => {
-                      const radarRadius = 7; // creates a 15x15 grid
-                      const playerYCell = Math.floor(playerY.current);
-                      const playerXCell = Math.floor(playerX.current);
+                      const radarRadius = 7; // 15x15 world cells
+                      const playerCellY = Math.floor(playerY.current);
+                      const playerCellX = Math.floor(playerX.current);
                       const radarRows = [];
                       for (let dy = -radarRadius; dy <= radarRadius; dy++) {
-                        const rIdx = playerYCell + dy;
+                        const rIdx = playerCellY + dy;
                         const row = [];
                         for (let dx = -radarRadius; dx <= radarRadius; dx++) {
-                          const cIdx = playerXCell + dx;
+                          const cIdx = playerCellX + dx;
                           row.push({ rIdx, cIdx });
                         }
                         radarRows.push(row);
@@ -3769,15 +2295,13 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
                       return radarRows.map((row, localR) => 
                         row.map(({ rIdx, cIdx }, localC) => {
-                          const isOutOfBounds = rIdx < 0 || rIdx >= 100 || cIdx < 0 || cIdx >= 100;
-                          const isPlayer = rIdx === playerYCell && cIdx === playerXCell;
+                          const isOutOfBounds = rIdx < 0 || rIdx >= GRID_SIZE || cIdx < 0 || cIdx >= GRID_SIZE;
+                          const isPlayer = rIdx === playerCellY && cIdx === playerCellX;
                           const isEnemy = enemyActive.current && Math.floor(enemyY.current) === rIdx && Math.floor(enemyX.current) === cIdx;
-                          let cellType = 0;
-                          if (!isOutOfBounds && gridCellsRef.current[rIdx]) {
-                            cellType = gridCellsRef.current[rIdx][cIdx] || 0;
-                          }
-                          const isWall = !isOutOfBounds && mapGrid.current[rIdx] && mapGrid.current[rIdx][cIdx] > 0;
-                          
+                          const idx = !isOutOfBounds ? cellIndex(cIdx, rIdx) : -1;
+                          const cellType = idx >= 0 ? cellsRef.current[idx] : CELL_WALL;
+                          const wb = idx >= 0 ? wallBitsRef.current[idx] : 0;
+
                           let cellColorClass = 'bg-transparent';
                           if (isPlayer) {
                             cellColorClass = 'bg-amber-400 shadow-[0_0_8px_#f59e0b]';
@@ -3785,20 +2309,30 @@ public class BiosensorVisualPerception : MonoBehaviour {
                             cellColorClass = 'bg-rose-500 animate-pulse';
                           } else if (isOutOfBounds) {
                             cellColorClass = 'bg-zinc-950/40 opacity-40';
-                          } else if (cellType === 5) { // Exit Portal!
+                          } else if (cellType === CELL_EXIT) {
                             cellColorClass = 'bg-sky-400 animate-pulse shadow-[0_0_6px_#38bdf8]';
-                          } else if (cellType === 3) { // Start Zone!
+                          } else if (cellType === CELL_PILLAR) {
+                            cellColorClass = 'bg-zinc-950 border border-zinc-600';
+                          } else if (cellType === CELL_START_NODE) {
                             cellColorClass = 'bg-emerald-500/70 border border-emerald-500/30';
-                          } else if (cellType === 2) { // Special Structure!
+                          } else if (cellType === CELL_ROOM) {
                             cellColorClass = 'bg-zinc-700/60 border border-zinc-600/40';
-                          } else if (isWall) {
+                          } else if (cellType === CELL_WALL) {
                             cellColorClass = 'bg-zinc-900 border border-zinc-800/10';
                           }
+
+                          const wallBorders = wb !== 0 ? {
+                            borderTop: wb & WALL_N ? '1.5px solid #18181b' : undefined,
+                            borderBottom: wb & WALL_S ? '1.5px solid #18181b' : undefined,
+                            borderLeft: wb & WALL_W ? '1.5px solid #18181b' : undefined,
+                            borderRight: wb & WALL_E ? '1.5px solid #18181b' : undefined,
+                          } : undefined;
 
                           return (
                             <div 
                               key={`${localR}-${localC}`}
-                              className={`w-3 h-3 rounded-[0.5px] transition-colors duration-200 ${cellColorClass}`}
+                              style={wallBorders}
+                              className={`w-2 h-2 rounded-[0.5px] transition-colors duration-200 ${cellColorClass}`}
                             />
                           );
                         })
@@ -3829,7 +2363,7 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
       {/* 6. PUENTE DE INGENIERÍA OCULTO (Solo visible pulsando Shift+L para desarrollo) */}
       {showDeveloperMeters && (
-        <div className="absolute top-4 left-4 bottom-24 w-80 bg-zinc-950/95 border border-amber-600/30 rounded shadow-2xl backdrop-blur-xl flex flex-col text-zinc-350 font-mono text-[11px] z-50">
+        <div className="absolute top-4 left-4 bottom-24 w-80 bg-zinc-950 border border-amber-600/30 rounded shadow-2xl flex flex-col text-zinc-300 font-mono text-[11px] z-50">
           
           {/* Cabecera */}
           <div className="p-3 bg-zinc-900 border-b border-zinc-800 flex items-center justify-between text-amber-500 font-bold">
@@ -3890,9 +2424,9 @@ public class BiosensorVisualPerception : MonoBehaviour {
                     setShowDeveloperMeters(false);
                     onOpenStudio();
                   }}
-                  className="w-full py-1.5 bg-zinc-900 hover:bg-zinc-850 text-zinc-350 rounded border border-zinc-800 text-[9px] font-bold uppercase transition"
+                  className="w-full py-1.5 bg-zinc-900 hover:bg-zinc-850 text-zinc-350 rounded border border-zinc-800 text-[9px] font-bold uppercase transition cursor-pointer"
                 >
-                  Abrir Suite de Estudio Principal
+                  Abrir Simulador 2D (Pantalla Completa)
                 </button>
               </div>
             )}
