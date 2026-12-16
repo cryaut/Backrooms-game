@@ -22,9 +22,14 @@ import MultijugadorFuturo from './components/MultijugadorFuturo';
 import RestriccionesDiseno from './components/RestriccionesDiseno';
 import ResumenEntregable from './components/ResumenEntregable';
 
+function createRandomSeed(): number {
+  return Math.floor(Math.random() * 899999999) + 100000000;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>('fase3');
   const [viewMode, setViewMode] = useState<'3d' | '2d' | 'docs'>('3d');
+  const [worldSeed, setWorldSeed] = useState<number>(() => createRandomSeed());
 
   const menuItems = [
     { id: 'fase3', label: '🕹️ Prototipo (Fase 3/3)', icon: Gamepad2, category: 'DESARROLLO 3D' },
@@ -47,10 +52,12 @@ export default function App() {
 
   const renderContent = () => {
     switch (activeTab) {
-      case 'fase3': return <FasePrototipadoTres onOpenStudio={() => setViewMode('2d')} />;
+      case 'fase3': return <FasePrototipadoTres seed={worldSeed} onSeedChange={setWorldSeed} onOpenStudio={() => setViewMode('2d')} />;
       case 'graph2d':
         return (
           <GraphGenerator2D
+            seed={worldSeed}
+            onSeedChange={setWorldSeed}
             onBackTo3D={() => setViewMode('3d')}
             onOpenDocs={() => setViewMode('docs')}
           />
@@ -69,7 +76,7 @@ export default function App() {
       case 'multiplayer': return <MultijugadorFuturo />;
       case 'rules': return <RestriccionesDiseno />;
       case 'deliverable': return <ResumenEntregable />;
-      default: return <FasePrototipadoTres onOpenStudio={() => setViewMode('2d')} />;
+      default: return <FasePrototipadoTres seed={worldSeed} onSeedChange={setWorldSeed} onOpenStudio={() => setViewMode('2d')} />;
     }
   };
 
@@ -81,7 +88,7 @@ export default function App() {
   if (viewMode === '3d') {
     return (
       <div className="min-h-screen bg-black text-slate-100 font-sans relative select-none overflow-hidden" id="game-immersive-screen">
-        <FasePrototipadoTres onOpenStudio={() => setViewMode('2d')} />
+        <FasePrototipadoTres seed={worldSeed} onSeedChange={setWorldSeed} onOpenStudio={() => setViewMode('2d')} />
       </div>
     );
   }
@@ -91,6 +98,8 @@ export default function App() {
     return (
       <div className="h-screen w-screen bg-zinc-950 text-slate-100 font-sans relative select-none overflow-hidden" id="game-2d-fullscreen">
         <GraphGenerator2D
+          seed={worldSeed}
+          onSeedChange={setWorldSeed}
           onBackTo3D={() => setViewMode('3d')}
           onOpenDocs={() => {
             setActiveTab('concept');

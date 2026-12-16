@@ -54,15 +54,22 @@ export interface SysLog {
 interface GraphGenerator2DProps {
   onBackTo3D?: () => void;
   onOpenDocs?: () => void;
+  seed?: number;
+  onSeedChange?: (seed: number) => void;
 }
 
 const STEP_DIST = 0.5;
 const SUBSTEPS = 2;
 
-export default function GraphGenerator2D({ onBackTo3D, onOpenDocs }: GraphGenerator2DProps) {
+function createRandomSeed(): number {
+  return Math.floor(Math.random() * 899999999) + 100000000;
+}
+
+export default function GraphGenerator2D({ onBackTo3D, onOpenDocs, seed, onSeedChange }: GraphGenerator2DProps) {
   // Seed & Biome
-  const [seedInput, setSeedInput] = useState<string>('849204214');
-  const [currentSeed, setCurrentSeed] = useState<number>(849204214);
+  const [initialSeedValue] = useState<number>(() => seed ?? createRandomSeed());
+  const [seedInput, setSeedInput] = useState<string>(() => String(initialSeedValue));
+  const [currentSeed, setCurrentSeed] = useState<number>(initialSeedValue);
   const [currentWorldType, setCurrentWorldType] = useState<'OFICINAS' | 'POOLROOMS'>('OFICINAS');
 
   // Algorithm parameters
@@ -936,6 +943,13 @@ export default function GraphGenerator2D({ onBackTo3D, onOpenDocs }: GraphGenera
     mapVersion,
   ]);
 
+  useEffect(() => {
+    if (seed !== undefined && seed !== currentSeed) {
+      setSeedInput(String(seed));
+      setCurrentSeed(seed);
+    }
+  }, [seed]);
+
   // Build map on initial mount or parameter change
   useEffect(() => {
     handleRegenerateMap();
@@ -1025,15 +1039,17 @@ export default function GraphGenerator2D({ onBackTo3D, onOpenDocs }: GraphGenera
 
   const handleApplySeed = () => {
     const parsed = parseInt(seedInput, 10);
-    const cleanSeed = isNaN(parsed) ? 849204214 : parsed;
+    const cleanSeed = isNaN(parsed) ? createRandomSeed() : parsed;
     setSeedInput(String(cleanSeed));
     setCurrentSeed(cleanSeed);
+    onSeedChange?.(cleanSeed);
   };
 
   const handleRandomizeSeed = () => {
-    const random = Math.floor(Math.random() * 899999999) + 100000000;
+    const random = createRandomSeed();
     setSeedInput(random.toString());
     setCurrentSeed(random);
+    onSeedChange?.(random);
   };
 
   const formatWallBits = (wb: number): string => {
@@ -1135,11 +1151,20 @@ export default function GraphGenerator2D({ onBackTo3D, onOpenDocs }: GraphGenera
           </div>
 
           <button
+            onClick={handleRandomizeSeed}
+            className="flex items-center gap-1.5 px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-zinc-950 text-xs font-semibold transition whitespace-nowrap cursor-pointer"
+            title="Generar una nueva semilla procedural aleatoria"
+          >
+            <Dices className="w-3.5 h-3.5" />
+            <span>Nuevo Mapa</span>
+          </button>
+
+          <button
             onClick={() => handleRegenerateMap()}
             className="flex items-center gap-1.5 px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-zinc-950 text-xs font-semibold transition whitespace-nowrap cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Regenerar</span>
+            <span>Reiniciar</span>
           </button>
         </div>
 

@@ -200,6 +200,7 @@ export interface GeneratorTelemetry {
 export interface GeneratedMapState {
   cells: Uint8Array; // 100 * 100 codes (0..6)
   wallBits: Uint8Array; // 100 * 100 (N=1, E=2, S=4, W=8)
+  partitionBits: Uint8Array; // 100 * 100 explicit thin room partition walls (N=1, E=2, S=4, W=8)
   wallSideCounts: Uint8Array; // 100 * 100 popcount(wallBits & 15)
   seenBits: Uint8Array; // 100 * 100 (bit 0 = seen cell, bits 1..4 = seen wall sides)
   cellGrid: number[][]; // 100 x 100 topological phase-1 scratch grid (synced with cells)
@@ -325,7 +326,8 @@ export function updateWallSideCounts(wallBits: Uint8Array, wallSideCounts: Uint8
 export function refreshDerivedWallBits(
   cells: Uint8Array,
   wallBits: Uint8Array,
-  wallSideCounts: Uint8Array
+  wallSideCounts: Uint8Array,
+  partitionBits?: Uint8Array
 ): void {
   for (let y = 0; y < GRID_SIZE; y++) {
     const rowOff = y * GRID_SIZE;
@@ -338,7 +340,7 @@ export function refreshDerivedWallBits(
         continue;
       }
 
-      let bits = wallBits[idx];
+      let bits = partitionBits ? partitionBits[idx] : wallBits[idx];
 
       // North (y - 1)
       if (y === 0) {
@@ -1618,7 +1620,8 @@ export function canPlaceCorridorAndNode(
   dir: Direction,
   length: number,
   seenBits?: Uint8Array,
-  cells?: Uint8Array
+  cells?: Uint8Array,
+  partitionBits?: Uint8Array
 ): boolean {
   const fromNode = nodes[fromNodeId];
   if (!fromNode || fromNode.sealed) return false;
@@ -1669,6 +1672,17 @@ export function canPlaceCorridorAndNode(
 
     const currentCell = grid[cy]?.[cx] ?? CELL_WALL;
 
+    if (partitionBits) {
+      const prevIdx = cellIndex(fromX + offset.x * (i - 1), fromY + offset.y * (i - 1));
+      const curIdx = cellIndex(cx, cy);
+      if (
+        (partitionBits[prevIdx] & DIR_WALL_BIT[dir]) !== 0 ||
+        (partitionBits[curIdx] & OPP_WALL_BIT[dir]) !== 0
+      ) {
+        return false;
+      }
+    }
+
     if (
       currentCell === CELL_FURNITURE ||
       currentCell === CELL_EXIT ||
@@ -1677,7 +1691,17 @@ export function canPlaceCorridorAndNode(
       return false;
     }
 
-    if (i <= roomRadius) continue;
+    if (i <= roomRadius) {
+      if (
+        seenBits &&
+        cells &&
+        currentCell === CELL_WALL &&
+        !canMutateCellWithoutViolatingSeen(cells, seenBits, cx, cy, CELL_CORRIDOR)
+      ) {
+        return false;
+      }
+      continue;
+    }
 
     if (
       currentCell !== CELL_WALL &&
@@ -1781,7 +1805,8 @@ function sproutBranchFromNode(
         dir,
         len,
         respectSeen ? state.seenBits : undefined,
-        respectSeen ? state.cells : undefined
+        respectSeen ? state.cells : undefined,
+        respectSeen ? state.partitionBits : undefined
       )
     ) {
       continue;
@@ -2210,6 +2235,7 @@ function placeStructureStampInCellPhase(
     if (!footprintSet.has(`${ix},${iy}`)) continue;
     if (ix === node.x && iy === node.y) continue;
     if (isProtectedPlayerCell(ix, iy, protectedPlayerCell)) continue;
+    if (respectSeen && isNearPlayerForObstacle(ix, iy, protectedPlayerCell)) continue;
     if (state.cellGrid[iy]?.[ix] !== CELL_ROOM) continue;
     if (
       respectSeen &&
@@ -2286,6 +2312,7 @@ function placeStructureStampInCellPhase(
 function rasterizeGraphAndStampsToCells(state: GeneratedMapState): void {
   state.cells.fill(CELL_WALL);
   state.wallBits.fill(0);
+  state.partitionBits.fill(0);
   state.wallSideCounts.fill(0);
 
   for (let cy = START_Y - START_HALF; cy <= START_Y + START_HALF; cy++) {
@@ -2320,7 +2347,17 @@ function rasterizeGraphAndStampsToCells(state: GeneratedMapState): void {
     }
   }
 
-  refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts);
+  refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
+}
+
+function syncCellGridFromCells(state: GeneratedMapState): void {
+  for (let y = 0; y < GRID_SIZE; y++) {
+    const row = state.cellGrid[y];
+    const rowOff = y * GRID_SIZE;
+    for (let x = 0; x < GRID_SIZE; x++) {
+      row[x] = state.cells[rowOff + x];
+    }
+  }
 }
 
 function checkFloodFillPreservesAll(
@@ -2386,7 +2423,7 @@ function enforceFinalCellsReachability(
   }
 
   if (repaired > 0) {
-    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts);
+    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
   }
   state.repairedCellsCount += repaired;
   return repaired;
@@ -2478,7 +2515,7 @@ function placeFurnitureInRoom(
 
     state.cells[idx] = CELL_FURNITURE;
     state.wallBits[idx] = 0;
-    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts);
+    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
 
     const ok = checkFloodFillPreservesAll(
       state.cells,
@@ -2581,7 +2618,7 @@ function placeRule4PillarsAndPartitions(
 
     state.cells[idx] = CELL_PILLAR;
     state.wallBits[idx] = 0;
-    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts);
+    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
 
     const ok = checkFloodFillPreservesAll(
       state.cells,
@@ -2762,8 +2799,12 @@ function placeRule4PillarsAndPartitions(
         updateWallSideCounts(state.wallBits, state.wallSideCounts);
         for (let i = 0; i < committedLen; i++) {
           const e = edgesSeq[i];
-          dirtyCollector?.add(cellIndex(e.ax, e.ay));
-          dirtyCollector?.add(cellIndex(e.bx, e.by));
+          const aIdx = cellIndex(e.ax, e.ay);
+          const bIdx = cellIndex(e.bx, e.by);
+          state.partitionBits[aIdx] |= e.aBit;
+          state.partitionBits[bIdx] |= e.bBit;
+          dirtyCollector?.add(aIdx);
+          dirtyCollector?.add(bIdx);
         }
         room.partitions.push({
           orientation: horiz ? 'H' : 'V',
@@ -2935,6 +2976,7 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
   const state: GeneratedMapState = {
     cells: new Uint8Array(GRID_CELL_COUNT),
     wallBits: new Uint8Array(GRID_CELL_COUNT),
+    partitionBits: new Uint8Array(GRID_CELL_COUNT),
     wallSideCounts: new Uint8Array(GRID_CELL_COUNT),
     seenBits: new Uint8Array(GRID_CELL_COUNT),
     cellGrid,
@@ -3107,6 +3149,7 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
   }
 
   enforceFinalCellsReachability(state);
+  syncCellGridFromCells(state);
   rebuildFrontierLeaves(state, START_X, START_Y);
   state.telemetry = computeTelemetry(state);
   return state;
@@ -3246,7 +3289,7 @@ export function expandLeafNodeAtRuntime(
     }
   }
 
-  refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts);
+  refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
 
   for (const nr of newRooms) {
     const roomObsRng = new SeededRandom(
@@ -3260,6 +3303,7 @@ export function expandLeafNodeAtRuntime(
   }
 
   enforceFinalCellsReachability(state, playerCell, dirtyIdxSet);
+  syncCellGridFromCells(state);
   state.telemetry = computeTelemetry(state);
 
   const dirtyCells = Array.from(dirtyIdxSet).map((idx) => ({

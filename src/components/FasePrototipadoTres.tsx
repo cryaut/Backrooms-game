@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   ShieldAlert, Wifi, RefreshCw, Volume2, Activity, Play, RotateCcw, 
   Settings, Check, Copy, FileCode, Sliders, Monitor, BatteryCharging, 
-  HelpCircle, Eye, EyeOff, Radio, BookOpen, AlertTriangle
+  HelpCircle, Eye, EyeOff, Radio, BookOpen, AlertTriangle, Dices
 } from 'lucide-react';
 import { SoftwareLiminalEngine } from '../engine/SoftwareLiminalEngine';
 import {
@@ -37,6 +37,12 @@ export type { GraphEdge, GraphNode, RoomStructure };
 
 interface FasePrototipadoTresProps {
   onOpenStudio?: () => void;
+  seed?: number;
+  onSeedChange?: (seed: number) => void;
+}
+
+function createRandomSeed(): number {
+  return Math.floor(Math.random() * 899999999) + 100000000;
 }
 
 // -------------------------------------------------------------
@@ -135,7 +141,7 @@ export interface PhysicalLightFixture {
 // HELPERS DE SUPERFICIE POR BIOMA (100x100)
 // -------------------------------------------------------------
 
-export default function FasePrototipadoTres({ onOpenStudio }: FasePrototipadoTresProps) {
+export default function FasePrototipadoTres({ onOpenStudio, seed, onSeedChange }: FasePrototipadoTresProps) {
   // Configuración del juego y menús inmersivos
   const [gameState, setGameState] = useState<'BOOT' | 'PLAYING' | 'CAUGHT' | 'VICTORY' | 'FALLEN'>('BOOT');
   const [currentWorld, setCurrentWorld] = useState<'OFICINAS' | 'POOLROOMS'>('OFICINAS');
@@ -144,8 +150,9 @@ export default function FasePrototipadoTres({ onOpenStudio }: FasePrototipadoTre
   const [copied, setCopied] = useState<boolean>(false);
   
   // Parámetros de Generación Cuántica
-  const [inputSeed, setInputSeed] = useState<string>("849204214");
-  const [currentSeed, setCurrentSeed] = useState<number>(849204214);
+  const [initialSeedValue] = useState<number>(() => seed ?? createRandomSeed());
+  const [inputSeed, setInputSeed] = useState<string>(() => String(initialSeedValue));
+  const [currentSeed, setCurrentSeed] = useState<number>(initialSeedValue);
   const [seedRegenerationActive, setSeedRegenerationActive] = useState<boolean>(false);
 
   // Atributos y equipamiento diegético
@@ -208,6 +215,15 @@ export default function FasePrototipadoTres({ onOpenStudio }: FasePrototipadoTre
   currentSeedRef.current = currentSeed;
   activeInteractiveIdRef.current = activeInteractiveId;
   activeInteractivePromptRef.current = activeInteractivePrompt;
+
+  useEffect(() => {
+    if (seed !== undefined && seed !== currentSeedRef.current) {
+      setInputSeed(String(seed));
+      setCurrentSeed(seed);
+      currentSeedRef.current = seed;
+      rebuildLiminalLevel(seed, currentWorldRef.current);
+    }
+  }, [seed]);
 
   // Audios sintéticos mediante Web Audio API
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -553,6 +569,8 @@ public class BiosensorVisualPerception : MonoBehaviour {
       pillarSpacingMin: 3,
       pillarSpacingMax: 5,
     });
+    // Expansión inicial antes de lanzar rayos (paridad exacta con el simulador 2D)
+    stepFrontierExpansion(generated, START_X + 0.5, START_Y + 0.5);
     mapStateRef.current = generated;
     cellsRef.current = generated.cells;
     wallBitsRef.current = generated.wallBits;
@@ -764,9 +782,24 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
   const handleSeedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanSeed = parseInt(inputSeed.replace(/\D/g, '')) || 849204214;
+    const cleanSeed = parseInt(inputSeed.replace(/\D/g, ''), 10) || createRandomSeed();
+    setInputSeed(String(cleanSeed));
     setCurrentSeed(cleanSeed);
+    currentSeedRef.current = cleanSeed;
+    onSeedChange?.(cleanSeed);
     rebuildLiminalLevel(cleanSeed, currentWorld);
+  };
+
+  const handleRandomizeSeed = (rebuildNow = true) => {
+    const nextSeed = createRandomSeed();
+    setInputSeed(String(nextSeed));
+    setCurrentSeed(nextSeed);
+    currentSeedRef.current = nextSeed;
+    onSeedChange?.(nextSeed);
+    if (rebuildNow) {
+      rebuildLiminalLevel(nextSeed, currentWorldRef.current);
+    }
+    return nextSeed;
   };
 
   // -------------------------------------------------------------
@@ -1710,8 +1743,11 @@ public class BiosensorVisualPerception : MonoBehaviour {
     };
   }, []);
 
-  const handleRestart = () => {
-    rebuildLiminalLevel(Number(currentSeedRef.current), currentWorldRef.current);
+  const handleRestart = (randomizeSeed = false) => {
+    const targetSeed = randomizeSeed
+      ? handleRandomizeSeed(false)
+      : Number(currentSeedRef.current);
+    rebuildLiminalLevel(targetSeed, currentWorldRef.current);
     flashlightCharge.current = 100;
     setFlashlightBattery(100);
     setParanoiaLevel(8);
@@ -1967,6 +2003,20 @@ public class BiosensorVisualPerception : MonoBehaviour {
               </div>
             )}
 
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950 border border-zinc-800/90 rounded px-3.5 py-2 font-mono text-[10px]">
+              <span className="text-zinc-400">
+                SEMILLA PROCEDURAL ACTIVA: <strong className="text-amber-400">{currentSeed}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleRandomizeSeed(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-cyan-400 hover:text-cyan-300 rounded font-bold uppercase tracking-wider cursor-pointer transition"
+              >
+                <Dices className="h-3.5 w-3.5" />
+                <span>Generar Nuevo Mapa</span>
+              </button>
+            </div>
+
             <div className="text-left space-y-3">
               <span className="text-[10px] text-zinc-400 font-bold font-mono tracking-wider block border-b border-zinc-900 pb-1 uppercase">SELECCIONE EL BIOMA DE EXTRACCIÓN</span>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2045,11 +2095,18 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
             <div className="flex flex-col gap-2 pt-2">
               <button
-                onClick={handleRestart}
+                onClick={() => handleRestart(false)}
                 className="px-6 py-3 bg-gradient-to-r from-red-800 to-red-700 hover:from-red-700 hover:to-red-600 text-white rounded text-xs font-bold font-mono tracking-widest transition duration-200 cursor-pointer uppercase flex items-center justify-center gap-1.5"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>Re-vincular Sujeto (Teclado [R])</span>
+              </button>
+              <button
+                onClick={() => handleRestart(true)}
+                className="px-6 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-cyan-300 rounded text-[10px] font-bold font-mono tracking-widest transition cursor-pointer uppercase flex items-center justify-center gap-1.5"
+              >
+                <Dices className="h-3.5 w-3.5" />
+                <span>Nuevo Mapa Aleatorio</span>
               </button>
             </div>
           </div>
@@ -2073,11 +2130,18 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
             <div className="flex flex-col gap-2 pt-2">
               <button
-                onClick={handleRestart}
+                onClick={() => handleRestart(false)}
                 className="px-6 py-3 bg-gradient-to-r from-amber-800 to-amber-700 hover:from-amber-700 hover:to-amber-600 text-white rounded text-xs font-bold font-mono tracking-widest transition duration-200 cursor-pointer uppercase flex items-center justify-center gap-1.5"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>Re-vincular Sujeto (Teclado [R])</span>
+              </button>
+              <button
+                onClick={() => handleRestart(true)}
+                className="px-6 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-cyan-300 rounded text-[10px] font-bold font-mono tracking-widest transition cursor-pointer uppercase flex items-center justify-center gap-1.5"
+              >
+                <Dices className="h-3.5 w-3.5" />
+                <span>Nuevo Mapa Aleatorio</span>
               </button>
             </div>
           </div>
@@ -2112,11 +2176,11 @@ public class BiosensorVisualPerception : MonoBehaviour {
 
             <div className="flex flex-col gap-2 pt-2">
               <button
-                onClick={handleRestart}
+                onClick={() => handleRestart(true)}
                 className="px-6 py-3 bg-gradient-to-r from-sky-700 to-cyan-600 hover:from-sky-600 hover:to-cyan-500 text-white rounded text-xs font-bold font-mono tracking-widest transition duration-200 cursor-pointer uppercase flex items-center justify-center gap-1.5"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>Nueva Inmersión (Teclado [R])</span>
+                <Dices className="h-3.5 w-3.5" />
+                <span>Nueva Inmersión (Mapa Aleatorio)</span>
               </button>
               <button
                 onClick={() => setGameState('BOOT')}
@@ -2209,6 +2273,16 @@ public class BiosensorVisualPerception : MonoBehaviour {
                     className="px-3 py-1.5 bg-amber-950/30 hover:bg-amber-900/40 border border-amber-800/60 text-amber-500 hover:text-amber-400 rounded transition font-bold cursor-pointer"
                   >
                     {seedRegenerationActive ? 'VINCULANDO...' : 'VINCULAR'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={seedRegenerationActive}
+                    onClick={() => handleRandomizeSeed(true)}
+                    title="Generar semilla procedural aleatoria"
+                    className="px-2.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-cyan-400 hover:text-cyan-300 rounded transition font-bold cursor-pointer flex items-center gap-1"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    <span>ALEATORIA</span>
                   </button>
                 </form>
                 <div className="text-[10px] text-zinc-500">

@@ -131,7 +131,25 @@ export function toneMapScalar(light: number, albedo: number): number {
 }
 
 function parseRgbString(colorStr: string): [number, number, number] {
-  const m = colorStr.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  const s = (colorStr || '').trim();
+  if (s.startsWith('#')) {
+    if (s.length === 7) {
+      const r = parseInt(s.slice(1, 3), 16);
+      const g = parseInt(s.slice(3, 5), 16);
+      const b = parseInt(s.slice(5, 7), 16);
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return [r / 255, g / 255, b / 255];
+      }
+    } else if (s.length === 4) {
+      const r = parseInt(s[1], 16) * 17;
+      const g = parseInt(s[2], 16) * 17;
+      const b = parseInt(s[3], 16) * 17;
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return [r / 255, g / 255, b / 255];
+      }
+    }
+  }
+  const m = s.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
   if (m) {
     return [
       parseInt(m[1], 10) / 255,
@@ -141,6 +159,9 @@ function parseRgbString(colorStr: string): [number, number, number] {
   }
   return [0.95, 0.92, 0.78];
 }
+
+const AABB_EDGE_A = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3]);
+const AABB_EDGE_B = new Uint8Array([1, 3, 0, 2, 5, 7, 4, 6, 4, 5, 6, 7]);
 
 // Procedural normalized RGB albedo textures (128x128x3 floats in [0..1])
 // Strictly NO red baseboard or skirting, and NO vertical edge seam bands!
@@ -352,6 +373,30 @@ export class SoftwareLiminalEngine {
   private vertInvCountScratch = new Float32Array(9);
   private vertAoScratch = new Float32Array(9);
 
+  // Zero-alloc 3D solid prop ray-box & 2D per-pixel depth buffers
+  private propDepthBuf = new Float32Array(640 * 360);
+  private propDepthStamp = new Uint32Array(640 * 360);
+  private propColorCache = new Map<string, [number, number, number]>();
+  private loggedUnknownProps = new Set<string>();
+  private propLocalLights: EngineLightRuntime[] = new Array(64);
+  private propBoxMinX = new Float32Array(6);
+  private propBoxMaxX = new Float32Array(6);
+  private propBoxMinY = new Float32Array(6);
+  private propBoxMaxY = new Float32Array(6);
+  private propBoxMinZ = new Float32Array(6);
+  private propBoxMaxZ = new Float32Array(6);
+  private propBoxCount = 0;
+  private propOuterBounds = new Float32Array(6);
+  private cornerFwd = new Float32Array(8);
+  private cornerRight = new Float32Array(8);
+  private cornerUp = new Float32Array(8);
+  private rectOut = new Int32Array(4);
+  private colBoxValid = new Uint8Array(6);
+  private colBoxEnterXY = new Float32Array(6);
+  private colBoxExitXY = new Float32Array(6);
+  private colBoxNx = new Float32Array(6);
+  private colBoxNy = new Float32Array(6);
+
   private boundOnMouseMove: ((e: MouseEvent) => void) | null = null;
   private boundOnMouseDown: ((e: MouseEvent) => void) | null = null;
   private boundOnMouseUp: (() => void) | null = null;
@@ -471,6 +516,8 @@ export class SoftwareLiminalEngine {
       this.colHitCode = new Uint8Array(rw);
       this.colHitU = new Float32Array(rw);
       this.colWallSide = new Uint8Array(rw);
+      this.propDepthBuf = new Float32Array(rw * rh);
+      this.propDepthStamp = new Uint32Array(rw * rh);
 
       if (this.lowCanvas && this.lowCtx) {
         this.lowCanvas.width = rw;
@@ -550,24 +597,26 @@ export class SoftwareLiminalEngine {
           nl.includes('fosa') ||
           nl.includes('abismo') ||
           nl.includes('vacío') ||
-          nl.includes('grieta') ||
           nl.includes('hundimiento')
         ) {
           const hx = Math.floor(it.x);
           const hy = Math.floor(it.y);
           if (hx >= 0 && hx < GRID_SIZE && hy >= 0 && hy < GRID_SIZE) {
-            this.holeMap[cellIndex(hx, hy)] = nl.includes('grieta') ? 2 : 1;
+            this.holeMap[cellIndex(hx, hy)] = 1;
           }
         }
       }
     }
 
+    if (dirtyCells === null) {
+      this.lightMap.clear();
+      this.allLights.length = 0;
+    }
+
     this.ceilLightLookup.fill(-1);
-    const seenIds = new Set<string>();
     const entries = Object.values(physicalLights);
     for (let i = 0; i < entries.length; i++) {
       const l = entries[i];
-      seenIds.add(l.id);
       let runtime = this.lightMap.get(l.id);
       if (!runtime) {
         const [r, g, b] = parseRgbString(l.color);
@@ -592,21 +641,6 @@ export class SoftwareLiminalEngine {
       if (l.x >= 0 && l.x < GRID_SIZE && l.y >= 0 && l.y < GRID_SIZE) {
         const lIdx = this.allLights.indexOf(runtime);
         this.ceilLightLookup[cellIndex(l.x, l.y)] = lIdx;
-      }
-    }
-
-    // Remove lights no longer present (if whole map rebuilt)
-    if (dirtyCells === null && this.allLights.length !== entries.length) {
-      this.allLights = this.allLights.filter((rt) => seenIds.has(rt.id));
-      for (const k of Array.from(this.lightMap.keys())) {
-        if (!seenIds.has(k)) this.lightMap.delete(k);
-      }
-      this.ceilLightLookup.fill(-1);
-      for (let i = 0; i < this.allLights.length; i++) {
-        const rt = this.allLights[i];
-        if (rt.x >= 0 && rt.x < GRID_SIZE && rt.y >= 0 && rt.y < GRID_SIZE) {
-          this.ceilLightLookup[cellIndex(rt.x, rt.y)] = i;
-        }
       }
     }
 
@@ -673,6 +707,8 @@ export class SoftwareLiminalEngine {
     const cx = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(wx)));
     const cy = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(wy)));
     const idx = cellIndex(cx, cy);
+    const isFurnitureCell = this.cells[idx] === CELL_FURNITURE;
+    const wb = isFurnitureCell ? this.wallBits[idx] : 0;
 
     let lr = AMBIENT_LIGHT;
     let lg = AMBIENT_LIGHT;
@@ -681,11 +717,43 @@ export class SoftwareLiminalEngine {
     const rSq = LIGHT_R * LIGHT_R;
     for (let i = 0; i < this.activeLightsCount; i++) {
       const l = this.activeLights[i];
-      if (!isCellInLightVis(l.x, l.y, l.vis, cx, cy)) continue;
-
       const vx = l.x + 0.5 - wx;
       const vy = l.y + 0.5 - wy;
       if (vx * vx + vy * vy > rSq) continue;
+
+      let cellVis = isCellInLightVis(l.x, l.y, l.vis, cx, cy);
+      if (!cellVis && isFurnitureCell) {
+        if (
+          (wb & 1) === 0 &&
+          cy > 0 &&
+          (vy < 0 || ny < 0 || Math.abs(nz) > 0.5) &&
+          isCellInLightVis(l.x, l.y, l.vis, cx, cy - 1)
+        ) {
+          cellVis = true;
+        } else if (
+          (wb & 2) === 0 &&
+          cx + 1 < GRID_SIZE &&
+          (vx > 0 || nx > 0 || Math.abs(nz) > 0.5) &&
+          isCellInLightVis(l.x, l.y, l.vis, cx + 1, cy)
+        ) {
+          cellVis = true;
+        } else if (
+          (wb & 4) === 0 &&
+          cy + 1 < GRID_SIZE &&
+          (vy > 0 || ny > 0 || Math.abs(nz) > 0.5) &&
+          isCellInLightVis(l.x, l.y, l.vis, cx, cy + 1)
+        ) {
+          cellVis = true;
+        } else if (
+          (wb & 8) === 0 &&
+          cx > 0 &&
+          (vx < 0 || nx < 0 || Math.abs(nz) > 0.5) &&
+          isCellInLightVis(l.x, l.y, l.vis, cx - 1, cy)
+        ) {
+          cellVis = true;
+        }
+      }
+      if (!cellVis) continue;
 
       const vz = CEIL_H - 0.05 - wz;
       const d2 = vx * vx + vy * vy + vz * vz;
@@ -1337,6 +1405,7 @@ export class SoftwareLiminalEngine {
     if (this.renderFrameId >= 0x7ffffff0) {
       this.floorLightStamp.fill(0);
       this.ceilLightStamp.fill(0);
+      this.propDepthStamp.fill(0);
       this.renderFrameId = 1;
     }
     const frameId = this.renderFrameId;
@@ -1767,6 +1836,466 @@ export class SoftwareLiminalEngine {
     }
   }
 
+  private getCachedColor(colorStr?: string): [number, number, number] {
+    const key = colorStr && colorStr.trim() ? colorStr.trim() : '__default__';
+    let rgb = this.propColorCache.get(key);
+    if (!rgb) {
+      rgb = key === '__default__' ? [0.72, 0.68, 0.58] : parseRgbString(key);
+      this.propColorCache.set(key, rgb);
+    }
+    return rgb;
+  }
+
+  private resetPropBoxes(): void {
+    this.propBoxCount = 0;
+    this.propOuterBounds[0] = 1e9;
+    this.propOuterBounds[1] = -1e9;
+    this.propOuterBounds[2] = 1e9;
+    this.propOuterBounds[3] = -1e9;
+    this.propOuterBounds[4] = 1e9;
+    this.propOuterBounds[5] = -1e9;
+  }
+
+  private addPropBox(
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    minZ: number,
+    maxZ: number
+  ): void {
+    const k = this.propBoxCount;
+    if (k >= 6) return;
+    this.propBoxMinX[k] = minX;
+    this.propBoxMaxX[k] = maxX;
+    this.propBoxMinY[k] = minY;
+    this.propBoxMaxY[k] = maxY;
+    this.propBoxMinZ[k] = minZ;
+    this.propBoxMaxZ[k] = maxZ;
+    this.propBoxCount = k + 1;
+
+    if (minX < this.propOuterBounds[0]) this.propOuterBounds[0] = minX;
+    if (maxX > this.propOuterBounds[1]) this.propOuterBounds[1] = maxX;
+    if (minY < this.propOuterBounds[2]) this.propOuterBounds[2] = minY;
+    if (maxY > this.propOuterBounds[3]) this.propOuterBounds[3] = maxY;
+    if (minZ < this.propOuterBounds[4]) this.propOuterBounds[4] = minZ;
+    if (maxZ > this.propOuterBounds[5]) this.propOuterBounds[5] = maxZ;
+  }
+
+  private buildPropBoxes(it: EngineItemInput): void {
+    this.resetPropBoxes();
+    const wx = it.x;
+    const wy = it.y;
+    const ch = it.char || '';
+    const nl = (it.name || '').toLowerCase();
+
+    if (
+      ch === '〰️' ||
+      ch === '📄' ||
+      ch === '▲' ||
+      ch === '▞' ||
+      nl.includes('grieta') ||
+      nl.includes('papeles') ||
+      nl.includes('escombros') ||
+      nl.includes('montículo') ||
+      nl.includes('monticulo')
+    ) {
+      // floor_decal: flat quad on floor, 0.02 high
+      this.addPropBox(wx - 0.30, wx + 0.30, wy - 0.30, wy + 0.30, 0, 0.02);
+    } else if (ch === '🪑' || nl.includes('silla')) {
+      // chair: seat + back + 4 legs
+      this.addPropBox(wx - 0.20, wx + 0.20, wy - 0.20, wy + 0.20, 0.40, 0.45);
+      this.addPropBox(wx - 0.20, wx + 0.20, wy + 0.15, wy + 0.20, 0.45, 0.85);
+      this.addPropBox(wx - 0.19, wx - 0.15, wy - 0.19, wy - 0.15, 0, 0.40);
+      this.addPropBox(wx + 0.15, wx + 0.19, wy - 0.19, wy - 0.15, 0, 0.40);
+      this.addPropBox(wx - 0.19, wx - 0.15, wy + 0.15, wy + 0.19, 0, 0.40);
+      this.addPropBox(wx + 0.15, wx + 0.19, wy + 0.15, wy + 0.19, 0, 0.40);
+    } else if (ch === '┳' || nl.includes('mesa') || nl.includes('escritorio')) {
+      // table: top 0.70 x 0.70 x 0.05 (z 0.67..0.72) + 4 legs 0.05 x 0.05 (0..0.67)
+      this.addPropBox(wx - 0.35, wx + 0.35, wy - 0.35, wy + 0.35, 0.67, 0.72);
+      this.addPropBox(wx - 0.35, wx - 0.30, wy - 0.35, wy - 0.30, 0, 0.67);
+      this.addPropBox(wx + 0.30, wx + 0.35, wy - 0.35, wy - 0.30, 0, 0.67);
+      this.addPropBox(wx - 0.35, wx - 0.30, wy + 0.30, wy + 0.35, 0, 0.67);
+      this.addPropBox(wx + 0.30, wx + 0.35, wy + 0.30, wy + 0.35, 0, 0.67);
+    } else if (ch === '🚧' || ch === '🛑' || nl.includes('barrera') || nl.includes('valla')) {
+      // barrier: 0.80 x 0.25 x 0.60
+      this.addPropBox(wx - 0.40, wx + 0.40, wy - 0.125, wy + 0.125, 0, 0.60);
+    } else if (ch === '█' || nl.includes('archivador')) {
+      // cabinet: 0.45 x 0.45 x 1.20
+      this.addPropBox(wx - 0.225, wx + 0.225, wy - 0.225, wy + 0.225, 0, 1.20);
+    } else if (ch === '📦' || nl.includes('caja')) {
+      // crate: 0.50 x 0.50 x 0.35
+      this.addPropBox(wx - 0.25, wx + 0.25, wy - 0.25, wy + 0.25, 0, 0.35);
+    } else if (ch === '🚓' || ch === '🚐') {
+      // vehicle: 0.90 x 1.40 x 0.70
+      this.addPropBox(wx - 0.45, wx + 0.45, wy - 0.70, wy + 0.70, 0, 0.70);
+    } else {
+      // unknown: 0.40 x 0.40 x 0.40, logs item.name once
+      const label = it.name || it.char || 'unknown';
+      if (!this.loggedUnknownProps.has(label)) {
+        this.loggedUnknownProps.add(label);
+        console.warn('[SoftwareLiminalEngine] Prop desconocido:', label);
+      }
+      this.addPropBox(wx - 0.20, wx + 0.20, wy - 0.20, wy + 0.20, 0, 0.40);
+    }
+  }
+
+  private projectAABBToScreenRect(
+    F: number,
+    eyeZ: number,
+    horizon: number,
+    dirX: number,
+    dirY: number
+  ): boolean {
+    const minX = this.propOuterBounds[0];
+    const maxX = this.propOuterBounds[1];
+    const minY = this.propOuterBounds[2];
+    const maxY = this.propOuterBounds[3];
+    const minZ = this.propOuterBounds[4];
+    const maxZ = this.propOuterBounds[5];
+    const nearFwd = 0.08;
+    const W = this.rw;
+    const H = this.rh;
+
+    let anyFront = false;
+    let anyWithinFog = false;
+
+    for (let c = 0; c < 8; c++) {
+      const cx = (c & 1) === 0 ? minX : maxX;
+      const cy = (c & 2) === 0 ? minY : maxY;
+      const cz = (c & 4) === 0 ? minZ : maxZ;
+      const dx = cx - this.px;
+      const dy = cy - this.py;
+      const fwd = dx * dirX + dy * dirY;
+      const right = dx * -dirY + dy * dirX;
+      this.cornerFwd[c] = fwd;
+      this.cornerRight[c] = right;
+      this.cornerUp[c] = cz - eyeZ;
+      if (fwd > nearFwd) anyFront = true;
+      if (fwd < FOG_FULL) anyWithinFog = true;
+    }
+
+    if (!anyFront || !anyWithinFog) return false;
+
+    let minSx = 1e9;
+    let maxSx = -1e9;
+    let minSy = 1e9;
+    let maxSy = -1e9;
+    const halfW = W * 0.5;
+
+    for (let e = 0; e < 12; e++) {
+      const ia = AABB_EDGE_A[e];
+      const ib = AABB_EDGE_B[e];
+      let fa = this.cornerFwd[ia];
+      let ra = this.cornerRight[ia];
+      let ua = this.cornerUp[ia];
+      let fb = this.cornerFwd[ib];
+      let rb = this.cornerRight[ib];
+      let ub = this.cornerUp[ib];
+
+      if (fa < nearFwd && fb < nearFwd) continue;
+      if (fa < nearFwd) {
+        const t = (nearFwd - fa) / (fb - fa);
+        fa = nearFwd;
+        ra += (rb - ra) * t;
+        ua += (ub - ua) * t;
+      } else if (fb < nearFwd) {
+        const t = (nearFwd - fb) / (fa - fb);
+        fb = nearFwd;
+        rb += (ra - rb) * t;
+        ub += (ua - ub) * t;
+      }
+
+      const sxa = halfW + (ra * F) / fa;
+      const sya = horizon - (ua * F) / fa;
+      const sxb = halfW + (rb * F) / fb;
+      const syb = horizon - (ub * F) / fb;
+
+      if (sxa < minSx) minSx = sxa;
+      if (sxa > maxSx) maxSx = sxa;
+      if (sya < minSy) minSy = sya;
+      if (sya > maxSy) maxSy = sya;
+
+      if (sxb < minSx) minSx = sxb;
+      if (sxb > maxSx) maxSx = sxb;
+      if (syb < minSy) minSy = syb;
+      if (syb > maxSy) maxSy = syb;
+    }
+
+    const xMin = Math.max(0, Math.floor(minSx));
+    const xMax = Math.min(W - 1, Math.ceil(maxSx));
+    const yMin = Math.max(0, Math.floor(minSy));
+    const yMax = Math.min(H - 1, Math.ceil(maxSy));
+    if (xMax < xMin || yMax < yMin) return false;
+
+    this.rectOut[0] = xMin;
+    this.rectOut[1] = xMax;
+    this.rectOut[2] = yMin;
+    this.rectOut[3] = yMax;
+    return true;
+  }
+
+  private renderPropSolid3D(
+    it: EngineItemInput,
+    F: number,
+    eyeZ: number,
+    horizon: number,
+    dirX: number,
+    dirY: number,
+    params: EngineStepParams
+  ): void {
+    this.buildPropBoxes(it);
+    if (!this.projectAABBToScreenRect(F, eyeZ, horizon, dirX, dirY)) return;
+
+    const xMin = this.rectOut[0];
+    const xMax = this.rectOut[1];
+    const yMin = this.rectOut[2];
+    const yMax = this.rectOut[3];
+
+    const rgb = this.getCachedColor(it.color);
+    const baseR = rgb[0];
+    const baseG = rgb[1];
+    const baseB = rgb[2];
+
+    // Pre-cull active lights to local prop radius so sampleLightAt executes O(localLights) per hit pixel
+    const fullLights = this.activeLights;
+    const fullCount = this.activeLightsCount;
+    let localCount = 0;
+    const lightR2 = (LIGHT_R + 1.5) * (LIGHT_R + 1.5);
+    for (let i = 0; i < fullCount; i++) {
+      const l = fullLights[i];
+      const ldx = l.x + 0.5 - it.x;
+      const ldy = l.y + 0.5 - it.y;
+      if (ldx * ldx + ldy * ldy <= lightR2 && localCount < this.propLocalLights.length) {
+        this.propLocalLights[localCount++] = l;
+      }
+    }
+
+    this.activeLights = this.propLocalLights;
+    this.activeLightsCount = localCount;
+
+    const W = this.rw;
+    const halfW = W * 0.5;
+    const invF = 1 / F;
+    const px = this.px;
+    const py = this.py;
+    const boxCount = this.propBoxCount;
+    const bMinXs = this.propBoxMinX;
+    const bMaxXs = this.propBoxMaxX;
+    const bMinYs = this.propBoxMinY;
+    const bMaxYs = this.propBoxMaxY;
+    const bMinZs = this.propBoxMinZ;
+    const bMaxZs = this.propBoxMaxZ;
+    const colValid = this.colBoxValid;
+    const colEnter = this.colBoxEnterXY;
+    const colExit = this.colBoxExitXY;
+    const colNx = this.colBoxNx;
+    const colNy = this.colBoxNy;
+    const pDepth = this.propDepthBuf;
+    const pStamp = this.propDepthStamp;
+    const frameId = this.renderFrameId;
+    const buf = this.pixelBuf;
+    const lut = SHARED_TONE_LUT;
+    const lightOut = this.lightSampleOut;
+    const isFlashOn = params.isFlashlightOn;
+    const flashCharge = params.flashlightCharge;
+
+    for (let x = xMin; x <= xMax; x++) {
+      const wallZ = this.zBuffer[x];
+      const camX = (x + 0.5 - halfW) * invF;
+      const rdx = dirX - dirY * camX;
+      const rdy = dirY + dirX * camX;
+
+      let validCount = 0;
+      for (let k = 0; k < boxCount; k++) {
+        let t0x: number;
+        let t1x: number;
+        let nxe: number;
+        if (Math.abs(rdx) < 1e-9) {
+          if (px < bMinXs[k] || px > bMaxXs[k]) {
+            colValid[k] = 0;
+            continue;
+          }
+          t0x = -1e9;
+          t1x = 1e9;
+          nxe = 0;
+        } else {
+          const inv = 1 / rdx;
+          const a = (bMinXs[k] - px) * inv;
+          const b = (bMaxXs[k] - px) * inv;
+          if (a < b) {
+            t0x = a;
+            t1x = b;
+            nxe = -1;
+          } else {
+            t0x = b;
+            t1x = a;
+            nxe = 1;
+          }
+        }
+
+        let t0y: number;
+        let t1y: number;
+        let nye: number;
+        if (Math.abs(rdy) < 1e-9) {
+          if (py < bMinYs[k] || py > bMaxYs[k]) {
+            colValid[k] = 0;
+            continue;
+          }
+          t0y = -1e9;
+          t1y = 1e9;
+          nye = 0;
+        } else {
+          const inv = 1 / rdy;
+          const a = (bMinYs[k] - py) * inv;
+          const b = (bMaxYs[k] - py) * inv;
+          if (a < b) {
+            t0y = a;
+            t1y = b;
+            nye = -1;
+          } else {
+            t0y = b;
+            t1y = a;
+            nye = 1;
+          }
+        }
+
+        let tEnterXY: number;
+        if (t0x > t0y) {
+          tEnterXY = t0x;
+          colNx[k] = nxe;
+          colNy[k] = 0;
+        } else {
+          tEnterXY = t0y;
+          colNx[k] = 0;
+          colNy[k] = nye;
+        }
+        const tExitXY = t1x < t1y ? t1x : t1y;
+
+        if (tEnterXY > tExitXY || tExitXY <= 0.08 || tEnterXY >= wallZ || tEnterXY >= FOG_FULL) {
+          colValid[k] = 0;
+          continue;
+        }
+
+        colValid[k] = 1;
+        colEnter[k] = tEnterXY;
+        colExit[k] = tExitXY;
+        validCount++;
+      }
+
+      if (validCount === 0) continue;
+
+      for (let y = yMin; y <= yMax; y++) {
+        const pIdx = y * W + x;
+        let bestT = pStamp[pIdx] === frameId ? pDepth[pIdx] : wallZ;
+        if (bestT > FOG_FULL) bestT = FOG_FULL;
+
+        const rdz = (horizon - (y + 0.5)) * invF;
+        let hitSomething = false;
+        let bestNx = 0;
+        let bestNy = 0;
+        let bestNz = 0;
+
+        for (let k = 0; k < boxCount; k++) {
+          if (colValid[k] === 0) continue;
+          const tEnterXY = colEnter[k];
+          if (tEnterXY >= bestT) continue;
+
+          let t0z: number;
+          let t1z: number;
+          let nze: number;
+          if (Math.abs(rdz) < 1e-9) {
+            if (eyeZ < bMinZs[k] || eyeZ > bMaxZs[k]) continue;
+            t0z = -1e9;
+            t1z = 1e9;
+            nze = 0;
+          } else {
+            const inv = 1 / rdz;
+            const a = (bMinZs[k] - eyeZ) * inv;
+            const b = (bMaxZs[k] - eyeZ) * inv;
+            if (a < b) {
+              t0z = a;
+              t1z = b;
+              nze = -1;
+            } else {
+              t0z = b;
+              t1z = a;
+              nze = 1;
+            }
+          }
+
+          const tExit = t1z < colExit[k] ? t1z : colExit[k];
+          const tEnter = t0z > tEnterXY ? t0z : tEnterXY;
+          if (tEnter > tExit || tEnter <= 0.08 || tEnter >= bestT) continue;
+
+          bestT = tEnter;
+          hitSomething = true;
+          if (t0z > tEnterXY) {
+            bestNx = 0;
+            bestNy = 0;
+            bestNz = nze;
+          } else {
+            bestNx = colNx[k];
+            bestNy = colNy[k];
+            bestNz = 0;
+          }
+        }
+
+        if (!hitSomething) continue;
+
+        pDepth[pIdx] = bestT;
+        pStamp[pIdx] = frameId;
+
+        const hitX = px + bestT * rdx;
+        const hitY = py + bestT * rdy;
+        const hitZ = eyeZ + bestT * rdz;
+
+        this.sampleLightAt(
+          hitX,
+          hitY,
+          hitZ,
+          bestNx,
+          bestNy,
+          bestNz,
+          false,
+          isFlashOn,
+          flashCharge,
+          false,
+          lightOut
+        );
+
+        const faceShade =
+          bestNz > 0.5
+            ? 1.08
+            : bestNz < -0.5
+              ? 0.70
+              : Math.abs(bestNy) > 0.5
+                ? 0.96
+                : 0.88;
+
+        const ar = baseR * faceShade;
+        const ag = baseG * faceShade;
+        const ab = baseB * faceShade;
+        const fog =
+          bestT <= FOG_START
+            ? 1
+            : 1 - (bestT - FOG_START) / (FOG_FULL - FOG_START);
+
+        const p = pIdx * 4;
+        const kr = Math.min(TONE_LUT_SIZE - 1, (EXPOSURE * lightOut[0] * ar * TONE_LUT_SCALE) | 0);
+        const kg = Math.min(TONE_LUT_SIZE - 1, (EXPOSURE * lightOut[1] * ag * TONE_LUT_SCALE) | 0);
+        const kb = Math.min(TONE_LUT_SIZE - 1, (EXPOSURE * lightOut[2] * ab * TONE_LUT_SCALE) | 0);
+        buf[p] = (lut[kr] * fog) | 0;
+        buf[p + 1] = (lut[kg] * fog) | 0;
+        buf[p + 2] = (lut[kb] * fog) | 0;
+        buf[p + 3] = 255;
+      }
+    }
+
+    this.activeLights = fullLights;
+    this.activeLightsCount = fullCount;
+  }
+
   private drawLitBillboard(
     wx: number,
     wy: number,
@@ -1777,7 +2306,7 @@ export class SoftwareLiminalEngine {
     baseG: number,
     baseB: number,
     emissive: number,
-    shape: 'box' | 'pillar_entity' | 'portal' | 'note' | 'switch' | 'peer',
+    shape: 'pillar_entity' | 'portal' | 'note' | 'switch' | 'peer',
     F: number,
     eyeZ: number,
     horizon: number,
@@ -1833,12 +2362,20 @@ export class SoftwareLiminalEngine {
     const lut = SHARED_TONE_LUT;
     const spanX = Math.max(1, halfPxW * 2);
     const spanY = Math.max(1, yBotF - yTopF);
+    const pDepth = this.propDepthBuf;
+    const pStamp = this.propDepthStamp;
+    const frameId = this.renderFrameId;
 
     for (let x = xMin; x <= xMax; x++) {
-      if (forwardDist >= this.zBuffer[x]) continue;
+      const wallZ = this.zBuffer[x];
+      if (forwardDist >= wallZ) continue;
       const u = (x - (screenX - halfPxW)) / spanX; // 0..1
 
       for (let y = yMin; y <= yMax; y++) {
+        const pIdx = y * W + x;
+        const prevDepth = pStamp[pIdx] === frameId ? pDepth[pIdx] : wallZ;
+        if (forwardDist >= prevDepth) continue;
+
         const v = (y - yTopF) / spanY; // 0 (top)..1 (bot)
         let ar = baseR;
         let ag = baseG;
@@ -1888,28 +2425,12 @@ export class SoftwareLiminalEngine {
             ag = 0.82;
             ab = 0.96;
           }
-        } else {
-          // Box shading with top lid lip, subtle vertical slats, and grounded bottom shadow
-          const isBorder = u < 0.06 || u > 0.94 || v < 0.06;
-          const isLidLine = v > 0.21 && v < 0.26;
-          const isLid = v <= 0.21;
-          const isSlat = Math.abs(u - 0.5) < 0.025 || Math.abs(u - 0.25) < 0.02 || Math.abs(u - 0.75) < 0.02;
-          const isGround = v > 0.9;
-          const shade = isBorder || isLidLine
-            ? 0.66
-            : isGround
-              ? 0.62
-              : isLid
-                ? 1.08
-                : isSlat
-                  ? 0.88
-                  : 0.96;
-          ar *= shade;
-          ag *= shade;
-          ab *= shade;
         }
 
-        const p = (y * W + x) * 4;
+        pDepth[pIdx] = forwardDist;
+        pStamp[pIdx] = frameId;
+
+        const p = pIdx * 4;
         const kr = Math.min(TONE_LUT_SIZE - 1, (EXPOSURE * lr * ar * TONE_LUT_SCALE) | 0);
         const kg = Math.min(TONE_LUT_SIZE - 1, (EXPOSURE * lg * ag * TONE_LUT_SCALE) | 0);
         const kb = Math.min(TONE_LUT_SIZE - 1, (EXPOSURE * lb * ab * TONE_LUT_SCALE) | 0);
@@ -1948,30 +2469,12 @@ export class SoftwareLiminalEngine {
           nl.includes('fosa') ||
           nl.includes('abismo') ||
           nl.includes('vacío') ||
-          nl.includes('grieta') ||
           nl.includes('hundimiento')
         ) {
           continue; // Holes are cast directly in the floor pass
         }
 
-        this.drawLitBillboard(
-          it.x,
-          it.y,
-          0,
-          0.36,
-          0.44,
-          0.44,
-          0.34,
-          0.22,
-          0,
-          'box',
-          F,
-          eyeZ,
-          horizon,
-          dirX,
-          dirY,
-          params
-        );
+        this.renderPropSolid3D(it, F, eyeZ, horizon, dirX, dirY, params);
       } else if (it.type === 'NOTA') {
         this.drawLitBillboard(
           it.x,
