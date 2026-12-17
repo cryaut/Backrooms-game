@@ -1179,67 +1179,69 @@ public class BiosensorVisualPerception : MonoBehaviour {
         const curPos = engine.getPlayerGridPosition();
         const frontier = stepFrontierExpansion(mapState, curPos.gx, curPos.gy);
 
-        if (frontier.syncExpanded + frontier.backgroundExpanded > 0) {
-          const lightExpansionRng = new SeededRandom(
-            currentSeedRef.current +
-              Math.floor(curPos.gx) * 23 +
-              Math.floor(curPos.gy) * 59 +
-              101
-          );
+        if (frontier.syncExpanded + frontier.backgroundExpanded > 0 || frontier.worldDirty) {
+          if (frontier.syncExpanded + frontier.backgroundExpanded > 0) {
+            const lightExpansionRng = new SeededRandom(
+              currentSeedRef.current +
+                Math.floor(curPos.gx) * 23 +
+                Math.floor(curPos.gy) * 59 +
+                101
+            );
 
-          frontier.newEdges.forEach((newEdge) => {
-            generateLightsForEdge(newEdge, lightExpansionRng, currentWorldRef.current);
-          });
-          frontier.newNodes.forEach((newNode) => {
-            generateLightsForNode(newNode, lightExpansionRng, currentWorldRef.current);
-          });
-          frontier.newRooms.forEach((newRoom) => {
-            generateLightsForRoom(newRoom, lightExpansionRng, currentWorldRef.current);
-
-            const roomNode = nodesRef.current[newRoom.nodeId];
-            const rx = roomNode ? roomNode.x : newRoom.x + Math.floor(newRoom.w / 2);
-            const ry = roomNode ? roomNode.y : newRoom.y + Math.floor(newRoom.h / 2);
-
-            const noteText =
-              currentWorldRef.current === 'OFICINAS'
-                ? {
-                    id: `off_procedural_${newRoom.nodeId}`,
-                    type: 'NOTA' as const,
-                    label: `REGISTRO SÍSMICO ${newRoom.nodeId.slice(-4)}`,
-                    title: 'COMPRESIÓN MODULAR EN TIEMPO REAL',
-                    category: 'A.S.I.N.C. PROCEDURAL',
-                    text: `ESTADO DE FRAGMENTO EXPANDIDO:\n\nSintonización completada en coordenadas de expansión ${rx}, ${ry}. El laberinto aumenta en consistencia sólida.`,
-                  }
-                : {
-                    id: `pool_procedural_${newRoom.nodeId}`,
-                    type: 'NOTA' as const,
-                    label: `ALBERCA EXPANDIDA ${newRoom.nodeId.slice(-4)}`,
-                    title: 'BITÁCORA SUB-ACUÁTICA DE SOPORTE',
-                    category: 'A.S.I.N.C. PROCEDURAL',
-                    text: `ESTADO DE AZULEJO ACUMULADO:\n\nFluido de filtración recirculado a la malla sismográfica en ${rx}, ${ry}. El Sector amplía sus cubas.`,
-                  };
-            itemsInteractivos.current.push({
-              ...noteText,
-              x: rx + 0.5,
-              y: ry + 0.5,
-              collected: false,
+            frontier.newEdges.forEach((newEdge) => {
+              generateLightsForEdge(newEdge, lightExpansionRng, currentWorldRef.current);
             });
+            frontier.newNodes.forEach((newNode) => {
+              generateLightsForNode(newNode, lightExpansionRng, currentWorldRef.current);
+            });
+            frontier.newRooms.forEach((newRoom) => {
+              generateLightsForRoom(newRoom, lightExpansionRng, currentWorldRef.current);
 
-            if (newRoom.items) {
-              newRoom.items.forEach((it, itIdx) => {
-                itemsInteractivos.current.push({
-                  id: `decor_${newRoom.id}_${itIdx}`,
-                  type: 'DECORATION',
-                  x: it.x + 0.5,
-                  y: it.y + 0.5,
-                  char: it.char,
-                  color: it.color,
-                  name: it.name,
-                  collected: false,
-                });
+              const roomNode = nodesRef.current[newRoom.nodeId];
+              const rx = roomNode ? roomNode.x : newRoom.x + Math.floor(newRoom.w / 2);
+              const ry = roomNode ? roomNode.y : newRoom.y + Math.floor(newRoom.h / 2);
+
+              const noteText =
+                currentWorldRef.current === 'OFICINAS'
+                  ? {
+                      id: `off_procedural_${newRoom.nodeId}`,
+                      type: 'NOTA' as const,
+                      label: `REGISTRO SÍSMICO ${newRoom.nodeId.slice(-4)}`,
+                      title: 'COMPRESIÓN MODULAR EN TIEMPO REAL',
+                      category: 'A.S.I.N.C. PROCEDURAL',
+                      text: `ESTADO DE FRAGMENTO EXPANDIDO:\n\nSintonización completada en coordenadas de expansión ${rx}, ${ry}. El laberinto aumenta en consistencia sólida.`,
+                    }
+                  : {
+                      id: `pool_procedural_${newRoom.nodeId}`,
+                      type: 'NOTA' as const,
+                      label: `ALBERCA EXPANDIDA ${newRoom.nodeId.slice(-4)}`,
+                      title: 'BITÁCORA SUB-ACUÁTICA DE SOPORTE',
+                      category: 'A.S.I.N.C. PROCEDURAL',
+                      text: `ESTADO DE AZULEJO ACUMULADO:\n\nFluido de filtración recirculado a la malla sismográfica en ${rx}, ${ry}. El Sector amplía sus cubas.`,
+                    };
+              itemsInteractivos.current.push({
+                ...noteText,
+                x: rx + 0.5,
+                y: ry + 0.5,
+                collected: false,
               });
-            }
-          });
+
+              if (newRoom.items) {
+                newRoom.items.forEach((it, itIdx) => {
+                  itemsInteractivos.current.push({
+                    id: `decor_${newRoom.id}_${itIdx}`,
+                    type: 'DECORATION',
+                    x: it.x + 0.5,
+                    y: it.y + 0.5,
+                    char: it.char,
+                    color: it.color,
+                    name: it.name,
+                    collected: false,
+                  });
+                });
+              }
+            });
+          }
 
           if (frontier.worldDirty) {
             engine.syncIncrementalChanges(
@@ -1247,8 +1249,11 @@ public class BiosensorVisualPerception : MonoBehaviour {
               itemsInteractivos.current,
               physicalLightsRef.current
             );
+            const pasajesTotal = frontier.syncExpanded + frontier.backgroundExpanded;
             setRadioTransmission(
-              `DETECCIÓN: ACOPLAMIENTO DE ${frontier.syncExpanded + frontier.backgroundExpanded} NUEVOS PASAJES (${frontier.dirtyCells.length} CELDAS)`
+              pasajesTotal > 0
+                ? `DETECCIÓN: ACOPLAMIENTO DE ${pasajesTotal} NUEVOS PASAJES (${frontier.dirtyCells.length} CELDAS)`
+                : `DETECCIÓN: APERTURA DE BUCLE DE CONEXIÓN (${frontier.dirtyCells.length} CELDAS)`
             );
           }
         } else if (frontier.failedReasons.length > 0) {

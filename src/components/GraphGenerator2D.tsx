@@ -116,6 +116,8 @@ export default function GraphGenerator2D({ onBackTo3D, onOpenDocs, seed, onSeedC
     deadEndNodesCount: 0,
     sealedNodesCount: 0,
     repairedCellsCount: 0,
+    pocketCellsCount: 0,
+    pocketSharePct: 0,
     exitReachable: true,
     allNodesReachable: true,
   });
@@ -333,6 +335,11 @@ export default function GraphGenerator2D({ onBackTo3D, onOpenDocs, seed, onSeedC
     if (frontierRes.syncExpanded > 0 || frontierRes.backgroundExpanded > 0) {
       logMessage(
         `Expansión frontera (<= ${EXPAND_NOW}u sync / <= ${GROW_RADIUS}u fondo): +${frontierRes.syncExpanded + frontierRes.backgroundExpanded} pasajes${frontierRes.newRooms.length > 0 ? `, +${frontierRes.newRooms.length} salas` : ''}`,
+        'INFO'
+      );
+    } else if (frontierRes.worldDirty) {
+      logMessage(
+        `Respaldo de bucle: +${frontierRes.dirtyCells.length} celdas conectadas`,
         'INFO'
       );
     }
@@ -1451,6 +1458,12 @@ export default function GraphGenerator2D({ onBackTo3D, onOpenDocs, seed, onSeedC
                 <div className="flex items-baseline justify-between border-b border-zinc-800/60 pb-1">
                   <span className="text-zinc-400">Celdas reparadas</span>
                   <span className="text-emerald-300 font-semibold">{telemetry.repairedCellsCount}</span>
+                </div>
+                <div className="flex items-baseline justify-between border-b border-zinc-800/60 pb-1">
+                  <span className="text-zinc-400">Bolsillos</span>
+                  <span className={telemetry.pocketCellsCount === 0 ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                    {telemetry.pocketCellsCount} ({telemetry.pocketSharePct.toFixed(1)}%)
+                  </span>
                 </div>
                 <div className="flex items-baseline justify-between border-b border-zinc-800/60 pb-1">
                   <span className="text-zinc-400">Agujeros</span>

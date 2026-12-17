@@ -13,11 +13,11 @@ All systems consume a single **`100 x 100` world-unit data model** (`1 cell = 1 
 ### Core Files
 | File | Role |
 | :--- | :--- |
-| `src/components/ProceduralMapGenerator.ts` | Unified `100 x 100` typed-array generator (`cells`, `wallBits`, `wallSideCounts`, `seenBits`), `SeededRandom` LCG PRNG, Amanatides-Woo `traceDDA(from, to, mode)`, `resolveCircleWallCollision`, `recomputeLightVis`/`isCellInLightVis`, Rule 4 pillars & partitions with shorten/remove flood-fill repair, and Rule 5 `stepFrontierExpansion`. |
+| `src/components/ProceduralMapGenerator.ts` | Unified `100 x 100` typed-array generator (`cells`, `wallBits`, `wallSideCounts`, `seenBits`), `SeededRandom` LCG PRNG, `CORRIDOR_WIDTH = 2` band builders (`getCorridorBandCells`), Amanatides-Woo `traceDDA(from, to, mode)`, `resolveCircleWallCollision`, `recomputeLightVis`/`isCellInLightVis`, Rule 4 pillars & partitions, `attachRoomExit`, Tarjan `findWalkablePockets` + 40-round `runLoopPass`, and Rule 5 `stepFrontierExpansion` with `digLoopFromLeaf` fallback. |
 | `src/components/StructureTemplates.ts` | Shared catalog of `25` `StructureTemplate` data recipes (`20` classic rooms + `5` large hall recipes), supporting `rect` and rotatable `l_hall` polygon footprints plus prop and floor-hole placements. |
 | `src/engine/SoftwareLiminalEngine.ts` | Zero-allocation software 2.5D DDA raycaster + half-res (`RENDER_SCALE = 0.5`) floor/ceiling perspective caster with `CEIL_H = 1.25`, `EYE_H = 0.5`, perspective ceiling tile grid lines & emissive flat light panels, shared `sampleLightAt` lighting model (`AMBIENT = 0.03`, `LIGHT_R = 9`, `EXPOSURE = 0.72` LUT), cached per-cell floor/ceiling irradiance grids, and film grain/scanlines/vignette. |
-| `src/components/FasePrototipadoTres.tsx` | 3D game shell integrating `SoftwareLiminalEngine` with `stepFrontierExpansion` (executed prior to raycasting every frame), incremental `syncIncrementalChanges` dirty light updates, Spanish radio warnings on `deadEnd` leaves, and the `100x100` minimap / `15x15` pause radar drawing `wallBits` lines. |
-| `src/components/GraphGenerator2D.tsx` | Synchronized 2D simulator rendering the `100 x 100` grid (`cameraZoom = 22`), drawing `wallBits` as thin dark lines (`0` red skirting), `6` pillars and `4` furniture blocks, casting DDA `seenBits` visibility rays, moving with `resolveCircleWallCollision` (`PLAYER_RADIUS = 0.25`), and stepping `stepFrontierExpansion`. |
+| `src/components/FasePrototipadoTres.tsx` | 3D game shell integrating `SoftwareLiminalEngine` with `stepFrontierExpansion` (executed prior to raycasting every frame), incremental `syncIncrementalChanges` dirty cell/light updates (covering both branch growth and runtime loop digs), Spanish radio warnings on `deadEnd` leaves, and the `100x100` minimap / `15x15` pause radar drawing `wallBits` lines. |
+| `src/components/GraphGenerator2D.tsx` | Synchronized 2D simulator rendering the `100 x 100` grid (`cameraZoom = 22`), drawing `wallBits` as thin dark lines (`0` red skirting), `6` pillars and `4` furniture blocks, casting DDA `seenBits` visibility rays, moving with `resolveCircleWallCollision` (`PLAYER_RADIUS = 0.25`), displaying pocket metrics, and stepping `stepFrontierExpansion`. |
 
 ### Typed Array Schema (`100 x 100` = `10,000` cells)
 * **`cells: Uint8Array(10000)`:**
@@ -50,22 +50,26 @@ All systems consume a single **`100 x 100` world-unit data model** (`1 cell = 1 
   * Circle radius `PLAYER_RADIUS = 0.25`, wall clearance `WALL_COLLISION_DIST = PLAYER_RADIUS + HALF_WALL_T = 0.35` to any `wallBits` line segment, and circle-vs-AABB overlap blocking against `0`, `4`, and `6`.
   * Resolves X-axis then Y-axis movement independently for smooth wall sliding in both 3D (`SoftwareLiminalEngine`) and 2D (`GraphGenerator2D`).
 
-### Pillars (`6`), Straight-Line Partitions (`3..12` Edges) & Repair
-1. **Topologic Skeleton & Protected Cells (`Phase 1–2`):**
-   * Builds deterministic graph (`seed = 849204214` yields `71` nodes, `70` edges, `24` rooms, `3` open halls, `1` big furnished hall, `26` crossing corridors, `exitNodeId = 'node_81_47'`).
-   * Builds `protectedCells` covering all `GraphEdge.cells`, active `GraphNode` anchors, the `5x5` start hub, and the exit.
-2. **Interior Pillars (`6`) & Partitions (`Phase 3`):**
+### Wide Corridors (`CORRIDOR_WIDTH = 2`), Loops & Pocket Elimination
+1. **Topologic Skeleton, Room Exits & Protected Cells (`Phase 1–2`):**
+   * `GraphEdge.cells` preserves the 1-cell centerline while `CORRIDOR_WIDTH = 2` (`getCorridorBandCells`) paints and validates a 2-cell-wide band (East partner `(cx + 1, cy)` for N/S edges, South partner `(cx, cy + 1)` for E/W edges) checking outer orthogonal rock clearance (`cx - 1`/`cx + 2` or `cy - 1`/`cy + 2`).
+   * At all three room-placement sites (generation milestone `spawnedCount % 5 === 0`, leaf backfill `idx % 2 === 0`, and runtime `expandLeafNodeAtRuntime`), `attachRoomExit` sprouts one exit corridor from the room's node with probability `0.8` so rooms do not permanently terminate frontier growth.
+   * Builds `protectedCells` covering every `getCorridorBandCells` tile of all `GraphEdge.cells`, active `GraphNode` anchors, the `5x5` start hub, and the exit (`node_78_39` on seed `849204214`).
+2. **Interior Pillars (`6`), Partitions (`3..12` Edges) & Repair (`Phase 3`):**
    * Inside large hall stamps (`BIG_HALL_KINDS`), places `1x1` solid pillars (`>= 3` cells apart, never on the hall's outer ring, node center, or `protectedCells`).
-   * Places straight horizontal/vertical partitions of `3..12` cell edges in `wallBits` (`H` or `V`), running flood-fill (`computeWalkableReachableMask` over walkable `cells` respecting `wallBits`).
+   * Places straight horizontal/vertical partitions of `3..12` cell edges in `wallBits` (`H` or `V`), running flood-fill (`computeWalkableReachableMask` over walkable `cells` respecting `wallBits`), never blocking 2-cell corridor openings (`entranceProtected` + `touchesCorridorOpening`).
    * If placing a partition creates an unreachable pocket or seals any node/hall cell, the offending partition is **shortened edge-by-edge down to `3` or removed** (never discarding the room itself).
    * Whenever rollback occurs during `placeFurnitureInRoom` or `tryPlacePillar`, the full 5-cell `wallBits` neighborhood (`center + N/S/E/W`) is snapshotted and restored so symmetric partition bits remain strictly consistent.
+3. **Tarjan Pocket Detection & 40-Round Loop Pass (`Phase 4`):**
+   * Defines a **pocket** (`findWalkablePockets`) via Tarjan articulation points on the walkable `(cells + wallBits)` graph as any set of walkable cells cut off from start by a single cell containing **no frontier leaf** and **no exit**.
+   * Runs up to `40` rounds of `runLoopPass`: for each pocket (with probability `0.6`), bucketed BFS (`wallSteps` `1..6`) digs through non-protected `CELL_WALL` (`0`) cells to the nearest walkable cell outside all pockets, carving a 2-wide loop (`carveDugPathWithWidth`, pruning degree-1 side stubs) and re-finding pockets after each dig.
 
 ### Seen-Geometry Invariance & Frontier Leaf Expansion
-* **Seen Invariance Guards:** `canMutateCellWithoutViolatingSeen` and `canMutateWallBitWithoutViolatingSeen` forbid any runtime growth or repair from altering already-seen cell codes (`SEEN_CELL`), seen wall faces (`SEEN_N/E/S/W`), or solid neighbors behind a seen wall face.
-* **Frontier List (`stepFrontierExpansion`):**
+* **Seen Invariance Guards:** `canMutateCellWithoutViolatingSeen` and `canMutateWallBitWithoutViolatingSeen` forbid any runtime growth or loop dig from altering already-seen cell codes (`SEEN_CELL`), seen wall faces (`SEEN_N/E/S/W`), or solid neighbors behind a seen wall face.
+* **Frontier List (`stepFrontierExpansion`) & Runtime Fallback:**
   * Maintains a cached frontier leaf list (`frontierLeafIds`), rebuilding only when entering a new integer cell (`frontierPlayerCellKey`).
   * Runs **before** raycasting on each frame: synchronously expands all frontier leaves within `EXPAND_NOW = 28` units until none remain, then background-expands at most `1` frontier leaf per frame in `(28, GROW_RADIUS = 40]`.
-  * If a frontier leaf has no valid expansion corridor, marks `deadEnd = true` and emits a Spanish warning (`failedReasons`) surfaced via 3D radio transmission and the 2D console log.
+  * If a frontier leaf cannot sprout a valid branch corridor, `digLoopFromLeaf` first attempts to dig through up to `6` non-protected `0` cells (respecting `seenBits`) to an existing walkable cell `>= 8` walking steps away; only if that dig also fails is `deadEnd = true` set and a Spanish warning (`failedReasons`) emitted to the 3D radio and 2D console log.
 
 ### Software 2.5D Rendering, Lighting & Tone Mapping
 * **Projection (`SoftwareLiminalEngine`):** `EYE_H = 0.5`, `CEIL_H = 1.25`, `F = height` (`top = horizon - (CEIL_H - EYE_H) * F / d`, `bottom = horizon + EYE_H * F / d`, preserving camera walk bob and jump offset), `FOG_START = 10`, `FOG_FULL = 14`, `RAY_RANGE = 16`.
@@ -81,7 +85,12 @@ All checks ran cleanly on the TypeScript codebase:
 
 * **Corner & Pillar Geometry (`traceDDA`):** `146 / 146` pillar sweep rays, `187 / 187` rock corner rays, and `101 / 101` L-partition corner rays hit continuously on outer `WALL_T / 2 = 0.1` corner fillets (`0` notches or wrong texture codes).
 * **Floor/Ceiling C0 Continuity & Wall Tangent Smoothing:** `0 / 2,118` open shared-edge discontinuities across `floorLightGrid` and `ceilLightGrid`, ceiling indirect bounce stays softly below floor direct light (`0.859 < 3.987`), and wall-tangent seam delta across integer borders is `< 0.0007`.
-* **Baseline Seed `849204214` & 30-Seed Invariant Suite:** `71` nodes, `70` edges, `24` rooms, `3` open halls, `1` big furnished hall, `17` pillars, `26` crossing corridors, `0` unreachable nodes/exits across all `30` seeds.
+* **Seed `849204214` (With `CORRIDOR_WIDTH = 2` + Loop Pass):** `77` nodes, `76` edges, `25` rooms (`3` open halls, `1` big furnished room), `15` pillars, `6` partitions (`34` edges), `38` crossing corridors, `0` dead ends, `0` pocket cells (`0.00%`), `exitNodeId = 'node_78_39'`, `1,500` reachable walkable cells, `exitReachable = true`, `allNodesReachable = true`.
+* **31-Seed Pocket Metric (`849204214` + `1..30`):**
+  * Original 1-cell corridor baseline: `6,144 / 39,162` walkable cells in pockets (**`15.69%`**, max `55.09%`, `0 / 31` zero-pocket seeds).
+  * `CORRIDOR_WIDTH = 2` + `attachRoomExit` (before `runLoopPass`): `652 / 48,701` (**`1.34%`**, max `4.85%`, `0 / 31` zero-pocket seeds).
+  * After `runLoopPass` (40 rounds): `145 / 49,225` (**`0.29%`**, max `1.22%`, `6 / 31` zero-pocket seeds; remaining `1–9` cell alcoves sit behind non-`0` pillars/furniture/partitions or `protectedCells`).
+* **31-Seed Runtime Full Exploration & Determinism:** `31 / 31` seeds completed full frontier exploration (`0` `Math.random` calls, 100% deterministic across runs, `0` closed doorways); runtime dig fallback reduced dead-end leaves across 31 seeds from `1,451` (`46.81 / seed`) down to `435` (`14.03 / seed`, `-70.0%`).
 * **500-Step Corridor-Exploring Walk & Seen Invariance:** `0` mutations on any `SEEN_CELL` or seen `wallBits` across `500` simulation steps.
 * **Lighting Calibration:** `fixturePoolOut = 0.9149`, `darkCornerOut = 0.0948`.
 * **CPU Render Frame Time (`1280x720`, internal `640x360` at `RENDER_SCALE = 0.5`, Node `npx tsx`):**

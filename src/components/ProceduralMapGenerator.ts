@@ -11,6 +11,7 @@ import {
 // -----------------------------------------------------------------
 export const GRID_SIZE = 100; // 100 x 100 cells; 1 cell = 1 world unit
 export const GRID_CELL_COUNT = GRID_SIZE * GRID_SIZE;
+export const CORRIDOR_WIDTH = 2;
 
 export const START_X = 40;
 export const START_Y = 40;
@@ -193,6 +194,8 @@ export interface GeneratorTelemetry {
   deadEndNodesCount: number;
   sealedNodesCount: number;
   repairedCellsCount: number;
+  pocketCellsCount: number;
+  pocketSharePct: number;
   exitReachable: boolean;
   allNodesReachable: boolean;
 }
@@ -1273,6 +1276,24 @@ function rasterizeTemplateFootprint(
   return { startX, startY, w, h, cells };
 }
 
+export function getCorridorBandCells(
+  cx: number,
+  cy: number,
+  dir: Direction
+): { x: number; y: number }[] {
+  if (CORRIDOR_WIDTH <= 1) return [{ x: cx, y: cy }];
+  const isVert = dir === 'N' || dir === 'S';
+  const band: { x: number; y: number }[] = [{ x: cx, y: cy }];
+  for (let w = 1; w < CORRIDOR_WIDTH; w++) {
+    const bx = isVert ? cx + w : cx;
+    const by = isVert ? cy : cy + w;
+    if (bx >= 0 && bx < GRID_SIZE && by >= 0 && by < GRID_SIZE) {
+      band.push({ x: bx, y: by });
+    }
+  }
+  return band;
+}
+
 export function computeProtectedCells(
   nodes: Record<string, GraphNode>,
   edges: Record<string, GraphEdge>,
@@ -1296,7 +1317,9 @@ export function computeProtectedCells(
       protectedSet.add(cellIndex(toNode.x, toNode.y));
     }
     for (const c of edge.cells) {
-      protectedSet.add(cellIndex(c.x, c.y));
+      for (const bc of getCorridorBandCells(c.x, c.y, edge.direction)) {
+        protectedSet.add(cellIndex(bc.x, bc.y));
+      }
     }
   }
 
@@ -1629,13 +1652,13 @@ export function canPlaceCorridorAndNode(
   const fromX = fromNode.x;
   const fromY = fromNode.y;
   const offset = DIR_OFFSETS[dir];
+  const isVert = dir === 'N' || dir === 'S';
 
   let roomRadius = 0;
   if (fromNodeId === 'start') {
     roomRadius = 2;
   } else if (fromNode.roomSize) {
-    const dirIsVertical = dir === 'N' || dir === 'S';
-    const size = dirIsVertical ? fromNode.roomSize.h : fromNode.roomSize.w;
+    const size = isVert ? fromNode.roomSize.h : fromNode.roomSize.w;
     roomRadius = Math.floor(size / 2);
   }
 
@@ -1664,88 +1687,135 @@ export function canPlaceCorridorAndNode(
     return false;
   }
 
+  const isInOwnRoom = (tx: number, ty: number): boolean =>
+    (fromNodeId === 'start' && Math.abs(tx - fromX) <= 2 && Math.abs(ty - fromY) <= 2) ||
+    Boolean(
+      fromNode.roomSize &&
+        Math.abs(tx - fromX) <= Math.floor(fromNode.roomSize.w / 2) &&
+        Math.abs(ty - fromY) <= Math.floor(fromNode.roomSize.h / 2)
+    );
+
   for (let i = 1; i <= length; i++) {
     const cx = fromX + offset.x * i;
     const cy = fromY + offset.y * i;
+    const prevCx = fromX + offset.x * (i - 1);
+    const prevCy = fromY + offset.y * (i - 1);
 
-    if (cx < 3 || cx >= GRID_SIZE - 3 || cy < 3 || cy >= GRID_SIZE - 3) return false;
+    for (let w = 0; w < CORRIDOR_WIDTH; w++) {
+      const bx = isVert ? cx + w : cx;
+      const by = isVert ? cy : cy + w;
+      const prevBx = isVert ? prevCx + w : prevCx;
+      const prevBy = isVert ? prevCy : prevCy + w;
 
-    const currentCell = grid[cy]?.[cx] ?? CELL_WALL;
+      if (bx < 3 || bx >= GRID_SIZE - 3 || by < 3 || by >= GRID_SIZE - 3) return false;
 
-    if (partitionBits) {
-      const prevIdx = cellIndex(fromX + offset.x * (i - 1), fromY + offset.y * (i - 1));
-      const curIdx = cellIndex(cx, cy);
+      const currentCell = grid[by]?.[bx] ?? CELL_WALL;
+
+      if (partitionBits) {
+        const prevIdx = cellIndex(prevBx, prevBy);
+        const curIdx = cellIndex(bx, by);
+        if (
+          (partitionBits[prevIdx] & DIR_WALL_BIT[dir]) !== 0 ||
+          (partitionBits[curIdx] & OPP_WALL_BIT[dir]) !== 0
+        ) {
+          return false;
+        }
+        if (w > 0) {
+          const adjBx = isVert ? bx - 1 : bx;
+          const adjBy = isVert ? by : by - 1;
+          const adjIdx = cellIndex(adjBx, adjBy);
+          const adjBit = isVert ? WALL_E : WALL_S;
+          const curTransBit = isVert ? WALL_W : WALL_N;
+          if ((partitionBits[adjIdx] & adjBit) !== 0 || (partitionBits[curIdx] & curTransBit) !== 0) {
+            return false;
+          }
+        }
+      }
+
       if (
-        (partitionBits[prevIdx] & DIR_WALL_BIT[dir]) !== 0 ||
-        (partitionBits[curIdx] & OPP_WALL_BIT[dir]) !== 0
+        currentCell === CELL_FURNITURE ||
+        currentCell === CELL_EXIT ||
+        currentCell === CELL_PILLAR
       ) {
         return false;
       }
-    }
 
-    if (
-      currentCell === CELL_FURNITURE ||
-      currentCell === CELL_EXIT ||
-      currentCell === CELL_PILLAR
-    ) {
-      return false;
-    }
+      if (i <= roomRadius) {
+        if (
+          seenBits &&
+          cells &&
+          currentCell === CELL_WALL &&
+          !canMutateCellWithoutViolatingSeen(cells, seenBits, bx, by, CELL_CORRIDOR)
+        ) {
+          return false;
+        }
+        continue;
+      }
 
-    if (i <= roomRadius) {
+      if (fromNodeId !== 'start' && isStartArea(bx, by)) {
+        return false;
+      }
+
+      if (
+        currentCell !== CELL_WALL &&
+        currentCell !== CELL_CORRIDOR &&
+        currentCell !== CELL_ROOM
+      ) {
+        return false;
+      }
+
       if (
         seenBits &&
         cells &&
+        (i < length || w > 0) &&
         currentCell === CELL_WALL &&
-        !canMutateCellWithoutViolatingSeen(cells, seenBits, cx, cy, CELL_CORRIDOR)
+        !canMutateCellWithoutViolatingSeen(cells, seenBits, bx, by, CELL_CORRIDOR)
       ) {
         return false;
       }
-      continue;
-    }
 
-    if (
-      currentCell !== CELL_WALL &&
-      currentCell !== CELL_CORRIDOR &&
-      currentCell !== CELL_ROOM
-    ) {
-      return false;
-    }
-
-    if (
-      seenBits &&
-      cells &&
-      i < length &&
-      currentCell === CELL_WALL &&
-      !canMutateCellWithoutViolatingSeen(cells, seenBits, cx, cy, CELL_CORRIDOR)
-    ) {
-      return false;
-    }
-
-    if (currentCell === CELL_WALL) {
-      const checkOrthogonals: Direction[] =
-        dir === 'N' || dir === 'S' ? ['E', 'W'] : ['N', 'S'];
-
-      for (const orthDir of checkOrthogonals) {
-        const orthOffset = DIR_OFFSETS[orthDir];
-        const nx = cx + orthOffset.x;
-        const ny = cy + orthOffset.y;
-
-        const isNeighborInOwnRoom =
-          (fromNodeId === 'start' && Math.abs(nx - fromX) <= 2 && Math.abs(ny - fromY) <= 2) ||
-          (fromNode.roomSize &&
-            Math.abs(nx - fromX) <= Math.floor(fromNode.roomSize.w / 2) &&
-            Math.abs(ny - fromY) <= Math.floor(fromNode.roomSize.h / 2));
-
-        if (isNeighborInOwnRoom) continue;
-
-        if (grid[ny] && grid[ny][nx] !== CELL_WALL) {
-          return false;
+      if (currentCell === CELL_WALL) {
+        // Check only OUTER orthogonal clearance (skip internal w=0 <-> w=1 neighbors)
+        if (w === 0) {
+          const ox = isVert ? bx - 1 : bx;
+          const oy = isVert ? by : by - 1;
+          if (!isInOwnRoom(ox, oy) && grid[oy] && grid[oy][ox] !== CELL_WALL) {
+            return false;
+          }
+        }
+        if (w === CORRIDOR_WIDTH - 1) {
+          const ox = isVert ? bx + 1 : bx;
+          const oy = isVert ? by : by + 1;
+          if (!isInOwnRoom(ox, oy) && grid[oy] && grid[oy][ox] !== CELL_WALL) {
+            return false;
+          }
         }
       }
     }
   }
 
   return true;
+}
+
+function getCorridorLengthBoundsForDir(
+  node: GraphNode,
+  dir: Direction,
+  minLen: number,
+  maxLen: number
+): { min: number; max: number } {
+  const safeMin = Math.min(minLen, maxLen);
+  const safeMax = Math.max(minLen, maxLen);
+  let dirRoomRadius = 0;
+  if (node.id === 'start') {
+    dirRoomRadius = 2;
+  } else if (node.roomSize) {
+    const size = dir === 'N' || dir === 'S' ? node.roomSize.h : node.roomSize.w;
+    dirRoomRadius = Math.floor(size / 2);
+  }
+  const effectiveMin =
+    dirRoomRadius >= 3 ? Math.max(safeMin, dirRoomRadius + 3) : safeMin;
+  const effectiveMax = Math.max(safeMax, effectiveMin + 4);
+  return { min: effectiveMin, max: effectiveMax };
 }
 
 function canNodeSproutAny(
@@ -1755,13 +1825,15 @@ function canNodeSproutAny(
   minLen: number,
   maxLen: number,
   seenBits?: Uint8Array,
-  cells?: Uint8Array
+  cells?: Uint8Array,
+  partitionBits?: Uint8Array
 ): boolean {
-  const safeMin = Math.min(minLen, maxLen);
-  const safeMax = Math.max(minLen, maxLen);
+  const node = nodes[nodeId];
+  if (!node || node.sealed) return false;
   for (const dir of ['N', 'S', 'E', 'W'] as Direction[]) {
-    for (let len = safeMin; len <= safeMax; len++) {
-      if (canPlaceCorridorAndNode(grid, nodes, nodeId, dir, len, seenBits, cells)) {
+    const bounds = getCorridorLengthBoundsForDir(node, dir, minLen, maxLen);
+    for (let len = bounds.min; len <= bounds.max; len++) {
+      if (canPlaceCorridorAndNode(grid, nodes, nodeId, dir, len, seenBits, cells, partitionBits)) {
         return true;
       }
     }
@@ -1785,18 +1857,14 @@ function sproutBranchFromNode(
     [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
   }
 
-  const safeMin = Math.min(state.config.minCorridorLength, state.config.maxCorridorLength);
-  const safeMax = Math.max(state.config.minCorridorLength, state.config.maxCorridorLength);
-
-  let roomRadiusMax = 0;
-  if (fromNode.roomSize) {
-    roomRadiusMax = Math.floor(Math.max(fromNode.roomSize.w, fromNode.roomSize.h) / 2);
-  }
-  const effectiveMin =
-    roomRadiusMax >= 4 ? Math.min(safeMax, Math.max(safeMin, roomRadiusMax + 2)) : safeMin;
-
   for (const dir of dirs) {
-    const len = rng.nextInt(effectiveMin, safeMax);
+    const bounds = getCorridorLengthBoundsForDir(
+      fromNode,
+      dir,
+      state.config.minCorridorLength,
+      state.config.maxCorridorLength
+    );
+    const len = rng.nextInt(bounds.min, bounds.max);
     if (
       !canPlaceCorridorAndNode(
         state.cellGrid,
@@ -1831,8 +1899,10 @@ function sproutBranchFromNode(
       if (i > roomRadiusDir && i < len && (existing === CELL_CORRIDOR || existing === CELL_ROOM)) {
         crossingCellsCount++;
       }
-      if (existing === CELL_WALL) {
-        state.cellGrid[cy][cx] = CELL_CORRIDOR;
+      for (const bc of getCorridorBandCells(cx, cy, dir)) {
+        if (state.cellGrid[bc.y][bc.x] === CELL_WALL && !isStartArea(bc.x, bc.y)) {
+          state.cellGrid[bc.y][bc.x] = CELL_CORRIDOR;
+        }
       }
       corridorCells.push({ x: cx, y: cy });
     }
@@ -1879,6 +1949,31 @@ function sproutBranchFromNode(
   }
 
   return null;
+}
+
+/**
+ * Part 1 Rule 1: Rooms keep a way out.
+ * With probability 0.8, sprout one corridor from the room's node so its new child is a growable leaf.
+ */
+function attachRoomExit(
+  state: GeneratedMapState,
+  nodeId: string,
+  rng: SeededRandom,
+  queue?: string[],
+  protectedPlayerCell?: { x: number; y: number },
+  respectSeen = false
+): { node: GraphNode; edge: GraphEdge } | null {
+  if (rng.next() >= 0.8) return null;
+  const childId = sproutBranchFromNode(state, nodeId, rng, protectedPlayerCell, respectSeen);
+  if (!childId) return null;
+  if (queue) {
+    queue.push(childId);
+  }
+  const childNode = state.nodes[childId];
+  const edgeId = childNode?.connectedEdges[0];
+  const childEdge = edgeId ? state.edges[edgeId] : undefined;
+  if (!childNode || !childEdge) return null;
+  return { node: childNode, edge: childEdge };
 }
 
 // -----------------------------------------------------------------
@@ -2222,7 +2317,13 @@ function placeStructureStampInCellPhase(
   const edgeCellsSet = new Set<string>();
   for (const eid of node.connectedEdges) {
     const e = state.edges[eid];
-    if (e) e.cells.forEach((c) => edgeCellsSet.add(`${c.x},${c.y}`));
+    if (e) {
+      e.cells.forEach((c) => {
+        for (const bc of getCorridorBandCells(c.x, c.y, e.direction)) {
+          edgeCellsSet.add(`${bc.x},${bc.y}`);
+        }
+      });
+    }
   }
 
   const candidateItems: RoomItemPlacement[] = [];
@@ -2323,8 +2424,10 @@ function rasterizeGraphAndStampsToCells(state: GeneratedMapState): void {
 
   for (const edge of Object.values(state.edges)) {
     for (const c of edge.cells) {
-      if (!isStartArea(c.x, c.y)) {
-        state.cells[cellIndex(c.x, c.y)] = CELL_CORRIDOR;
+      for (const bc of getCorridorBandCells(c.x, c.y, edge.direction)) {
+        if (!isStartArea(bc.x, bc.y)) {
+          state.cells[cellIndex(bc.x, bc.y)] = CELL_CORRIDOR;
+        }
       }
     }
   }
@@ -2464,6 +2567,28 @@ function buildHallCellInfo(room: RoomStructure) {
   return { hallIndices, hallSet, outerRingSet, minX, maxX, minY, maxY };
 }
 
+interface PocketBaseline {
+  count: number;
+  cellSet: Set<number>;
+}
+
+function capturePocketBaseline(state: GeneratedMapState): PocketBaseline {
+  const pockets = findWalkablePockets(state);
+  const cellSet = new Set<number>();
+  for (const pk of pockets) {
+    for (const cIdx of pk.cells) cellSet.add(cIdx);
+  }
+  return { count: pockets.length, cellSet };
+}
+
+function createsNewPocket(state: GeneratedMapState, baseline: PocketBaseline): boolean {
+  const pocketsAfter = findWalkablePockets(state);
+  return (
+    pocketsAfter.length > baseline.count ||
+    pocketsAfter.some((pk) => pk.cells.some((cIdx) => !baseline.cellSet.has(cIdx)))
+  );
+}
+
 function placeFurnitureInRoom(
   state: GeneratedMapState,
   room: RoomStructure,
@@ -2506,6 +2631,7 @@ function placeFurnitureInRoom(
         .map((n) => n.id)
     );
     const mustStay = hallIndices.filter((hi) => visitedBefore[hi] === 1);
+    const pocketBaseline = capturePocketBaseline(state);
 
     const prevC = state.wallBits[idx];
     const prevN = iy > 0 ? state.wallBits[idx - GRID_SIZE] : 0;
@@ -2517,7 +2643,7 @@ function placeFurnitureInRoom(
     state.wallBits[idx] = 0;
     refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
 
-    const ok = checkFloodFillPreservesAll(
+    let ok = checkFloodFillPreservesAll(
       state.cells,
       state.wallBits,
       activeNodes,
@@ -2525,6 +2651,9 @@ function placeFurnitureInRoom(
       mustStay,
       new Set([idx])
     );
+    if (ok && createsNewPocket(state, pocketBaseline)) {
+      ok = false;
+    }
 
     if (!ok) {
       state.cells[idx] = CELL_ROOM;
@@ -2595,6 +2724,25 @@ function placeRule4PillarsAndPartitions(
     for (const p of allPillarPositions) {
       if (Math.hypot(p.x - px, p.y - py) < 3) return false;
     }
+    // Keep >= 1 free cell between a pillar and any existing partition (including overlapping rooms)
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = px + dx;
+        const ny = py + dy;
+        if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+        const pb = state.partitionBits[cellIndex(nx, ny)];
+        if (pb === 0) continue;
+        if (dx === 0 && dy === 0) return false;
+        if (dx === 0 && dy === -1 && (pb & (WALL_S | WALL_W | WALL_E)) !== 0) return false;
+        if (dx === 0 && dy === 1 && (pb & (WALL_N | WALL_W | WALL_E)) !== 0) return false;
+        if (dy === 0 && dx === -1 && (pb & (WALL_E | WALL_N | WALL_S)) !== 0) return false;
+        if (dy === 0 && dx === 1 && (pb & (WALL_W | WALL_N | WALL_S)) !== 0) return false;
+        if (dx === -1 && dy === -1 && (pb & (WALL_S | WALL_E)) !== 0) return false;
+        if (dx === 1 && dy === -1 && (pb & (WALL_S | WALL_W)) !== 0) return false;
+        if (dx === -1 && dy === 1 && (pb & (WALL_N | WALL_E)) !== 0) return false;
+        if (dx === 1 && dy === 1 && (pb & (WALL_N | WALL_W)) !== 0) return false;
+      }
+    }
     return true;
   };
 
@@ -2609,6 +2757,7 @@ function placeRule4PillarsAndPartitions(
         .map((n) => n.id)
     );
     const mustStay = hallIndices.filter((hi) => visitedBefore[hi] === 1);
+    const pocketBaseline = capturePocketBaseline(state);
 
     const prevC = state.wallBits[idx];
     const prevN = py > 0 ? state.wallBits[idx - GRID_SIZE] : 0;
@@ -2620,7 +2769,7 @@ function placeRule4PillarsAndPartitions(
     state.wallBits[idx] = 0;
     refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
 
-    const ok = checkFloodFillPreservesAll(
+    let ok = checkFloodFillPreservesAll(
       state.cells,
       state.wallBits,
       activeNodes,
@@ -2628,6 +2777,9 @@ function placeRule4PillarsAndPartitions(
       mustStay,
       new Set([idx])
     );
+    if (ok && createsNewPocket(state, pocketBaseline)) {
+      ok = false;
+    }
 
     if (!ok) {
       state.cells[idx] = CELL_ROOM;
@@ -2694,13 +2846,14 @@ function placeRule4PillarsAndPartitions(
   }
 
   // 2. Place straight-line Partitions of 3..12 cell edges setting wallBits on both shared cells.
-  // Flood fill checks after placing; if an unreachable pocket appears, shorten or remove that piece!
+  // Maintain >= 1 free cell between any two partitions and between any partition and pillar.
+  // Guard with flood-fill AND Tarjan pocket detection (findWalkablePockets); shorten down to 3 or discard if a new pocket appears.
   let targetPartitions = 0;
-  if (room.kind === 'open_court') targetPartitions = rng.nextInt(3, 5);
-  else if (room.kind === 'open_hall') targetPartitions = rng.nextInt(2, 4);
-  else if (room.kind === 'pillared_hall') targetPartitions = rng.nextInt(1, 3);
-  else if (room.kind === 'furnished_hall') targetPartitions = rng.nextInt(1, 2);
-  else if (room.kind === 'l_hall') targetPartitions = rng.nextInt(1, 3);
+  if (room.kind === 'open_court') targetPartitions = rng.nextInt(5, 7);
+  else if (room.kind === 'open_hall') targetPartitions = rng.nextInt(3, 6);
+  else if (room.kind === 'pillared_hall') targetPartitions = rng.nextInt(2, 4);
+  else if (room.kind === 'furnished_hall') targetPartitions = rng.nextInt(2, 3);
+  else if (room.kind === 'l_hall') targetPartitions = rng.nextInt(2, 4);
 
   interface EdgePair {
     ax: number;
@@ -2711,8 +2864,49 @@ function placeRule4PillarsAndPartitions(
     bBit: number;
   }
 
+  const hasPartitionBitMask = (cx: number, cy: number, mask: number): boolean => {
+    if (cx < 0 || cx >= GRID_SIZE || cy < 0 || cy >= GRID_SIZE) return false;
+    return (state.partitionBits[cellIndex(cx, cy)] & mask) !== 0;
+  };
+
+  const hasPillarAt = (cx: number, cy: number): boolean => {
+    if (cx < 0 || cx >= GRID_SIZE || cy < 0 || cy >= GRID_SIZE) return false;
+    return state.cells[cellIndex(cx, cy)] === CELL_PILLAR;
+  };
+
+  // Returns true if placing this edge would leave < 1 free cell to a pillar or another partition
+  const violatesPartitionSeparation = (ax: number, ay: number, horiz: boolean): boolean => {
+    if (horiz) {
+      // Edge spans [ax, ax + 1] at horizontal line y = ay (between (ax, ay) and (ax, ay - 1))
+      for (let dx = -1; dx <= 1; dx++) {
+        if (hasPillarAt(ax + dx, ay) || hasPillarAt(ax + dx, ay - 1)) return true;
+      }
+      // Check existing partitions touching endpoints (ax, ay) or (ax + 1, ay)
+      if (hasPartitionBitMask(ax, ay, WALL_N | WALL_E | WALL_W)) return true;
+      if (hasPartitionBitMask(ax, ay - 1, WALL_S | WALL_E | WALL_W)) return true;
+      if (hasPartitionBitMask(ax - 1, ay, WALL_N | WALL_E)) return true;
+      if (hasPartitionBitMask(ax - 1, ay - 1, WALL_S | WALL_E)) return true;
+      if (hasPartitionBitMask(ax + 1, ay, WALL_N | WALL_W)) return true;
+      if (hasPartitionBitMask(ax + 1, ay - 1, WALL_S | WALL_W)) return true;
+      return false;
+    }
+
+    // Vertical edge spans [ay, ay + 1] at vertical line x = ax (between (ax, ay) and (ax - 1, ay))
+    for (let dy = -1; dy <= 1; dy++) {
+      if (hasPillarAt(ax, ay + dy) || hasPillarAt(ax - 1, ay + dy)) return true;
+    }
+    // Check existing partitions touching endpoints (ax, ay) or (ax, ay + 1)
+    if (hasPartitionBitMask(ax, ay, WALL_W | WALL_N | WALL_S)) return true;
+    if (hasPartitionBitMask(ax - 1, ay, WALL_E | WALL_N | WALL_S)) return true;
+    if (hasPartitionBitMask(ax, ay - 1, WALL_W | WALL_S)) return true;
+    if (hasPartitionBitMask(ax - 1, ay - 1, WALL_E | WALL_S)) return true;
+    if (hasPartitionBitMask(ax, ay + 1, WALL_W | WALL_N)) return true;
+    if (hasPartitionBitMask(ax - 1, ay + 1, WALL_E | WALL_N)) return true;
+    return false;
+  };
+
   for (let p = 0; p < targetPartitions; p++) {
-    for (let attempt = 0; attempt < 24; attempt++) {
+    for (let attempt = 0; attempt < 40; attempt++) {
       const horiz = rng.next() < 0.5;
       const span = horiz ? innerMaxX - innerMinX + 1 : innerMaxY - innerMinY + 1;
       if (span < PARTITION_LEN_MIN) continue;
@@ -2746,6 +2940,7 @@ function placeRule4PillarsAndPartitions(
           break;
         }
         if ((state.wallBits[aIdx] & aBit) !== 0 || (state.wallBits[bIdx] & bBit) !== 0) break;
+        if (violatesPartitionSeparation(ax, ay, horiz)) break;
         if (
           !canMutateWallBitWithoutViolatingSeen(state.seenBits, ax, ay, aBit) ||
           !canMutateWallBitWithoutViolatingSeen(state.seenBits, bx, by, bBit)
@@ -2765,7 +2960,9 @@ function placeRule4PillarsAndPartitions(
       );
       const mustStay = hallIndices.filter((hi) => visitedBefore[hi] === 1);
 
-      // Try full length; if it seals any pocket, shorten down to PARTITION_LEN_MIN before discarding
+      const pocketBaseline = capturePocketBaseline(state);
+
+      // Try full length; if it disconnects reachability or creates any new pocket, shorten down to PARTITION_LEN_MIN before discarding
       let committedLen = 0;
       for (let tryLen = edgesSeq.length; tryLen >= PARTITION_LEN_MIN; tryLen--) {
         for (let i = 0; i < tryLen; i++) {
@@ -2774,13 +2971,17 @@ function placeRule4PillarsAndPartitions(
           state.wallBits[cellIndex(e.bx, e.by)] |= e.bBit;
         }
 
-        const ok = checkFloodFillPreservesAll(
+        let ok = checkFloodFillPreservesAll(
           state.cells,
           state.wallBits,
           activeNodes,
           prevNodes,
           mustStay
         );
+
+        if (ok && createsNewPocket(state, pocketBaseline)) {
+          ok = false;
+        }
 
         if (ok) {
           committedLen = tryLen;
@@ -2824,6 +3025,608 @@ function placeRule4PillarsAndPartitions(
 }
 
 // -----------------------------------------------------------------
+// PART 1: POCKET DETECTION (TARJAN) & LOOP PASS + RUNTIME DIG
+// -----------------------------------------------------------------
+export interface WalkablePocket {
+  cutVertexIdx: number;
+  rootChildIdx: number;
+  cells: number[];
+  cellSet: Set<number>;
+}
+
+export interface PocketMetrics {
+  walkableCellsCount: number;
+  pocketCellsCount: number;
+  pocketCount: number;
+  pocketSharePct: number;
+}
+
+/**
+ * Finds all maximal walkable pockets using Tarjan articulation points on the walkable (cells + wallBits) graph.
+ * A POCKET is a set of walkable cells cut off from start by a single cell, containing NO frontier leaf and NO exit.
+ */
+export function findWalkablePockets(state: GeneratedMapState): WalkablePocket[] {
+  const startIdx = cellIndex(START_X, START_Y);
+  if (!isWalkableCode(state.cells[startIdx])) return [];
+
+  const goalSet = new Set<number>();
+  for (const n of Object.values(state.nodes)) {
+    if (n.sealed) continue;
+    const isFrontierLeaf = n.type === 'leaf' && !n.isExpanded && !n.deadEnd && !n.sealed;
+    if (isFrontierLeaf || n.id === state.exitNodeId || n.type === 'exit') {
+      goalSet.add(cellIndex(n.x, n.y));
+    }
+  }
+  for (let i = 0; i < GRID_CELL_COUNT; i++) {
+    if (state.cells[i] === CELL_EXIT) goalSet.add(i);
+  }
+
+  const disc = new Int32Array(GRID_CELL_COUNT);
+  const low = new Int32Array(GRID_CELL_COUNT);
+  const parent = new Int32Array(GRID_CELL_COUNT).fill(-1);
+  const tin = new Int32Array(GRID_CELL_COUNT);
+  const tout = new Int32Array(GRID_CELL_COUNT);
+  const subHasGoal = new Uint8Array(GRID_CELL_COUNT);
+  const dfsOrder: number[] = [];
+
+  const getWalkableNeighbors = (idx: number): number[] => {
+    const out: number[] = [];
+    const x = idx % GRID_SIZE;
+    const y = (idx - x) / GRID_SIZE;
+    const wb = state.wallBits[idx];
+    if (y > 0 && (wb & WALL_N) === 0) {
+      const nIdx = idx - GRID_SIZE;
+      if ((state.wallBits[nIdx] & WALL_S) === 0 && isWalkableCode(state.cells[nIdx])) out.push(nIdx);
+    }
+    if (y < GRID_SIZE - 1 && (wb & WALL_S) === 0) {
+      const nIdx = idx + GRID_SIZE;
+      if ((state.wallBits[nIdx] & WALL_N) === 0 && isWalkableCode(state.cells[nIdx])) out.push(nIdx);
+    }
+    if (x > 0 && (wb & WALL_W) === 0) {
+      const nIdx = idx - 1;
+      if ((state.wallBits[nIdx] & WALL_E) === 0 && isWalkableCode(state.cells[nIdx])) out.push(nIdx);
+    }
+    if (x < GRID_SIZE - 1 && (wb & WALL_E) === 0) {
+      const nIdx = idx + 1;
+      if ((state.wallBits[nIdx] & WALL_W) === 0 && isWalkableCode(state.cells[nIdx])) out.push(nIdx);
+    }
+    return out;
+  };
+
+  interface Frame {
+    u: number;
+    neighbors: number[];
+    edgePtr: number;
+    pendingChild: number;
+  }
+
+  let timer = 0;
+  let rootChildren = 0;
+  const rawCandidates: { cutVertexIdx: number; rootChildIdx: number; tin: number; tout: number }[] = [];
+
+  disc[startIdx] = low[startIdx] = ++timer;
+  tin[startIdx] = dfsOrder.length;
+  dfsOrder.push(startIdx);
+  subHasGoal[startIdx] = goalSet.has(startIdx) ? 1 : 0;
+
+  const stack: Frame[] = [
+    {
+      u: startIdx,
+      neighbors: getWalkableNeighbors(startIdx),
+      edgePtr: 0,
+      pendingChild: -1,
+    },
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    const u = frame.u;
+
+    if (frame.pendingChild !== -1) {
+      const v = frame.pendingChild;
+      frame.pendingChild = -1;
+      low[u] = Math.min(low[u], low[v]);
+      subHasGoal[u] |= subHasGoal[v];
+      if (low[v] >= disc[u] && subHasGoal[v] === 0) {
+        rawCandidates.push({
+          cutVertexIdx: u,
+          rootChildIdx: v,
+          tin: tin[v],
+          tout: tout[v],
+        });
+      }
+    }
+
+    if (frame.edgePtr < frame.neighbors.length) {
+      const v = frame.neighbors[frame.edgePtr++];
+      if (v === parent[u]) continue;
+      if (disc[v] === 0) {
+        parent[v] = u;
+        if (u === startIdx) rootChildren++;
+        frame.pendingChild = v;
+        disc[v] = low[v] = ++timer;
+        tin[v] = dfsOrder.length;
+        dfsOrder.push(v);
+        subHasGoal[v] = goalSet.has(v) ? 1 : 0;
+        stack.push({
+          u: v,
+          neighbors: getWalkableNeighbors(v),
+          edgePtr: 0,
+          pendingChild: -1,
+        });
+      } else {
+        low[u] = Math.min(low[u], disc[v]);
+      }
+    } else {
+      tout[u] = dfsOrder.length;
+      stack.pop();
+    }
+  }
+
+  const validCandidates = rawCandidates.filter(
+    (c) => c.cutVertexIdx !== startIdx || rootChildren > 1
+  );
+
+  // Filter to maximal disjoint Euler intervals (outermost pockets contain nested pockets)
+  validCandidates.sort((a, b) => b.tout - b.tin - (a.tout - a.tin));
+  const maximal: WalkablePocket[] = [];
+  const coveredCellSet = new Set<number>();
+
+  for (const cand of validCandidates) {
+    if (coveredCellSet.has(cand.rootChildIdx)) continue;
+    const cells = dfsOrder.slice(cand.tin, cand.tout);
+    const cellSet = new Set<number>(cells);
+    for (const cIdx of cells) coveredCellSet.add(cIdx);
+    maximal.push({
+      cutVertexIdx: cand.cutVertexIdx,
+      rootChildIdx: cand.rootChildIdx,
+      cells,
+      cellSet,
+    });
+  }
+
+  return maximal;
+}
+
+export function measurePocketMetrics(state: GeneratedMapState): PocketMetrics {
+  const visited = computeWalkableReachableMask(state.cells, state.wallBits, _bfsVisited);
+  let walkableCellsCount = 0;
+  for (let i = 0; i < GRID_CELL_COUNT; i++) {
+    if (visited[i] === 1 && isWalkableCode(state.cells[i])) {
+      walkableCellsCount++;
+    }
+  }
+  const pockets = findWalkablePockets(state);
+  let pocketCellsCount = 0;
+  for (const p of pockets) pocketCellsCount += p.cells.length;
+  const pocketSharePct =
+    walkableCellsCount > 0 ? (pocketCellsCount / walkableCellsCount) * 100 : 0;
+
+  return {
+    walkableCellsCount,
+    pocketCellsCount,
+    pocketCount: pockets.length,
+    pocketSharePct,
+  };
+}
+
+function getStepDirection(fromX: number, fromY: number, toX: number, toY: number): Direction {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0 ? 'E' : 'W';
+  }
+  return dy >= 0 ? 'S' : 'N';
+}
+
+function carveDugPathWithWidth(
+  state: GeneratedMapState,
+  fullPathIndices: number[],
+  respectSeen: boolean,
+  dirtyCollector?: Set<number>
+): boolean {
+  const coreCarve = new Set<number>();
+  const partnerCandidates = new Set<number>();
+
+  for (let k = 1; k < fullPathIndices.length - 1; k++) {
+    const prevIdx = fullPathIndices[k - 1];
+    const curIdx = fullPathIndices[k];
+    const nextIdx = fullPathIndices[k + 1];
+
+    const cx = curIdx % GRID_SIZE;
+    const cy = (curIdx - cx) / GRID_SIZE;
+    const px = prevIdx % GRID_SIZE;
+    const py = (prevIdx - px) / GRID_SIZE;
+    const nx = nextIdx % GRID_SIZE;
+    const ny = (nextIdx - nx) / GRID_SIZE;
+
+    coreCarve.add(curIdx);
+
+    const dir1 = getStepDirection(px, py, cx, cy);
+    const dir2 = getStepDirection(cx, cy, nx, ny);
+
+    for (const dir of dir1 === dir2 ? [dir1] : [dir1, dir2]) {
+      for (const bc of getCorridorBandCells(cx, cy, dir)) {
+        if (bc.x < 3 || bc.x >= GRID_SIZE - 3 || bc.y < 3 || bc.y >= GRID_SIZE - 3) continue;
+        if (isStartArea(bc.x, bc.y)) continue;
+        const bIdx = cellIndex(bc.x, bc.y);
+        if (bIdx === curIdx || coreCarve.has(bIdx)) continue;
+        if (state.cells[bIdx] !== CELL_WALL) continue;
+        if (state.protectedCells.has(bIdx)) continue;
+        if (
+          respectSeen &&
+          !canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, bc.x, bc.y, CELL_CORRIDOR)
+        ) {
+          continue;
+        }
+        partnerCandidates.add(bIdx);
+      }
+    }
+  }
+
+  // Prune any non-core partner cell that would have < 2 walkable neighbors (avoids degree-1 staircase stubs)
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const pIdx of Array.from(partnerCandidates)) {
+      const px = pIdx % GRID_SIZE;
+      const py = (pIdx - px) / GRID_SIZE;
+      let walkDeg = 0;
+      for (const dir of ['N', 'S', 'E', 'W'] as Direction[]) {
+        const nx = px + DIR_OFFSETS[dir].x;
+        const ny = py + DIR_OFFSETS[dir].y;
+        if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+        const nIdx = cellIndex(nx, ny);
+        if (
+          coreCarve.has(nIdx) ||
+          partnerCandidates.has(nIdx) ||
+          isWalkableCode(state.cells[nIdx])
+        ) {
+          walkDeg++;
+        }
+      }
+      if (walkDeg < 2) {
+        partnerCandidates.delete(pIdx);
+        changed = true;
+      }
+    }
+  }
+
+  let carvedCount = 0;
+  const toCarve = new Set<number>([...coreCarve, ...partnerCandidates]);
+  for (const idx of toCarve) {
+    if (state.cells[idx] === CELL_WALL) {
+      state.cells[idx] = CELL_CORRIDOR;
+      state.cellGrid[Math.floor(idx / GRID_SIZE)][idx % GRID_SIZE] = CELL_CORRIDOR;
+      state.protectedCells.add(idx);
+      dirtyCollector?.add(idx);
+      carvedCount++;
+    }
+  }
+
+  if (carvedCount > 0) {
+    refreshDerivedWallBits(state.cells, state.wallBits, state.wallSideCounts, state.partitionBits);
+  }
+  return carvedCount > 0;
+}
+
+function digLoopFromPocket(
+  state: GeneratedMapState,
+  pocket: WalkablePocket,
+  inAnyPocket: Set<number>,
+  respectSeen = false,
+  dirtyCollector?: Set<number>
+): boolean {
+  interface BfsEntry {
+    idx: number;
+    wallSteps: number;
+    parentEntry: number;
+  }
+
+  const entries: BfsEntry[] = [];
+  const buckets: number[][] = [[], [], [], [], [], [], []];
+  const bestSteps = new Int8Array(GRID_CELL_COUNT).fill(127);
+
+  for (const pIdx of pocket.cells) {
+    bestSteps[pIdx] = 0;
+    const eIdx = entries.length;
+    entries.push({ idx: pIdx, wallSteps: 0, parentEntry: -1 });
+    buckets[0].push(eIdx);
+  }
+
+  let targetEntryIdx = -1;
+
+  outer: for (let w = 0; w <= 6; w++) {
+    const bucket = buckets[w];
+    for (let bPtr = 0; bPtr < bucket.length; bPtr++) {
+      const curEntryIdx = bucket[bPtr];
+      const cur = entries[curEntryIdx];
+      const idx = cur.idx;
+
+      if (cur.wallSteps > bestSteps[idx]) continue;
+
+      if (cur.wallSteps >= 1 && isWalkableCode(state.cells[idx]) && !inAnyPocket.has(idx)) {
+        targetEntryIdx = curEntryIdx;
+        break outer;
+      }
+
+      const x = idx % GRID_SIZE;
+      const y = (idx - x) / GRID_SIZE;
+      const wb = state.wallBits[idx];
+
+      for (const dir of ['N', 'S', 'E', 'W'] as Direction[]) {
+        const nx = x + DIR_OFFSETS[dir].x;
+        const ny = y + DIR_OFFSETS[dir].y;
+        if (nx < 3 || nx >= GRID_SIZE - 3 || ny < 3 || ny >= GRID_SIZE - 3) continue;
+
+        const nIdx = cellIndex(nx, ny);
+        const nCode = state.cells[nIdx];
+        if (nCode === CELL_FURNITURE || nCode === CELL_PILLAR) continue;
+
+        if (cur.wallSteps === 0) {
+          if (isWalkableCode(nCode)) {
+            if (!inAnyPocket.has(nIdx)) continue;
+            if ((wb & DIR_WALL_BIT[dir]) !== 0 || (state.wallBits[nIdx] & OPP_WALL_BIT[dir]) !== 0) {
+              continue;
+            }
+            if (bestSteps[nIdx] <= 0) continue;
+            bestSteps[nIdx] = 0;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: 0, parentEntry: curEntryIdx });
+            buckets[0].push(eIdx);
+          } else if (nCode === CELL_WALL) {
+            if (isStartArea(nx, ny) || state.protectedCells.has(nIdx)) continue;
+            if (
+              respectSeen &&
+              !canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, nx, ny, CELL_CORRIDOR)
+            ) {
+              continue;
+            }
+            if (bestSteps[nIdx] <= 1) continue;
+            bestSteps[nIdx] = 1;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: 1, parentEntry: curEntryIdx });
+            buckets[1].push(eIdx);
+          }
+        } else {
+          if (isWalkableCode(nCode)) {
+            if (inAnyPocket.has(nIdx)) continue;
+            if (bestSteps[nIdx] <= cur.wallSteps) continue;
+            bestSteps[nIdx] = cur.wallSteps;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: cur.wallSteps, parentEntry: curEntryIdx });
+            buckets[cur.wallSteps].push(eIdx);
+          } else if (nCode === CELL_WALL && cur.wallSteps < 6) {
+            if (isStartArea(nx, ny) || state.protectedCells.has(nIdx)) continue;
+            if (
+              respectSeen &&
+              !canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, nx, ny, CELL_CORRIDOR)
+            ) {
+              continue;
+            }
+            const nextW = cur.wallSteps + 1;
+            if (bestSteps[nIdx] <= nextW) continue;
+            bestSteps[nIdx] = nextW;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: nextW, parentEntry: curEntryIdx });
+            buckets[nextW].push(eIdx);
+          }
+        }
+      }
+    }
+  }
+
+  if (targetEntryIdx === -1) return false;
+
+  const fullPath: number[] = [];
+  let ptr = targetEntryIdx;
+  while (ptr !== -1) {
+    fullPath.push(entries[ptr].idx);
+    ptr = entries[ptr].parentEntry;
+  }
+  fullPath.reverse();
+
+  let startSlice = 0;
+  for (let i = 0; i < fullPath.length; i++) {
+    if (state.cells[fullPath[i]] === CELL_WALL) {
+      startSlice = Math.max(0, i - 1);
+      break;
+    }
+  }
+  const tunnelPath = fullPath.slice(startSlice);
+  return carveDugPathWithWidth(state, tunnelPath, respectSeen, dirtyCollector);
+}
+
+function runLoopPass(
+  state: GeneratedMapState,
+  rng: SeededRandom,
+  maxRounds = 40,
+  respectSeen = false
+): number {
+  let totalDigs = 0;
+
+  for (let round = 0; round < maxRounds; round++) {
+    let pockets = findWalkablePockets(state);
+    if (pockets.length === 0) break;
+
+    let idx = 0;
+    let guard = 0;
+    while (idx < pockets.length && guard < 64) {
+      guard++;
+      const pocket = pockets[idx];
+      if (rng.next() < 0.6) {
+        const inAnyPocket = new Set<number>();
+        for (const p of pockets) {
+          for (const cIdx of p.cells) inAnyPocket.add(cIdx);
+        }
+        const dug = digLoopFromPocket(state, pocket, inAnyPocket, respectSeen);
+        if (dug) {
+          totalDigs++;
+          pockets = findWalkablePockets(state);
+          idx = 0;
+          continue;
+        }
+      }
+      idx++;
+    }
+  }
+
+  return totalDigs;
+}
+
+/**
+ * Part 1 Rule 3: Runtime fallback when a frontier leaf cannot sprout any corridor.
+ * Dig through up to 6 code-0 non-protected cells (respecting seenBits) to an existing walkable cell
+ * outside the leaf's local <= 7 walk-step neighborhood.
+ */
+function digLoopFromLeaf(
+  state: GeneratedMapState,
+  leafNode: GraphNode,
+  dirtyCollector?: Set<number>
+): boolean {
+  const leafIdx = cellIndex(leafNode.x, leafNode.y);
+  if (!isWalkableCode(state.cells[leafIdx])) return false;
+
+  const localDist = new Int16Array(GRID_CELL_COUNT).fill(-1);
+  const localQ: number[] = [leafIdx];
+  localDist[leafIdx] = 0;
+  let lHead = 0;
+
+  while (lHead < localQ.length) {
+    const u = localQ[lHead++];
+    const d = localDist[u];
+    if (d >= 7) continue;
+    const ux = u % GRID_SIZE;
+    const uy = (u - ux) / GRID_SIZE;
+    const wb = state.wallBits[u];
+
+    if (uy > 0 && (wb & WALL_N) === 0) {
+      const v = u - GRID_SIZE;
+      if (localDist[v] === -1 && (state.wallBits[v] & WALL_S) === 0 && isWalkableCode(state.cells[v])) {
+        localDist[v] = d + 1;
+        localQ.push(v);
+      }
+    }
+    if (uy < GRID_SIZE - 1 && (wb & WALL_S) === 0) {
+      const v = u + GRID_SIZE;
+      if (localDist[v] === -1 && (state.wallBits[v] & WALL_N) === 0 && isWalkableCode(state.cells[v])) {
+        localDist[v] = d + 1;
+        localQ.push(v);
+      }
+    }
+    if (ux > 0 && (wb & WALL_W) === 0) {
+      const v = u - 1;
+      if (localDist[v] === -1 && (state.wallBits[v] & WALL_E) === 0 && isWalkableCode(state.cells[v])) {
+        localDist[v] = d + 1;
+        localQ.push(v);
+      }
+    }
+    if (ux < GRID_SIZE - 1 && (wb & WALL_E) === 0) {
+      const v = u + 1;
+      if (localDist[v] === -1 && (state.wallBits[v] & WALL_W) === 0 && isWalkableCode(state.cells[v])) {
+        localDist[v] = d + 1;
+        localQ.push(v);
+      }
+    }
+  }
+
+  interface BfsEntry {
+    idx: number;
+    wallSteps: number;
+    parentEntry: number;
+  }
+
+  const entries: BfsEntry[] = [];
+  const buckets: number[][] = [[], [], [], [], [], [], []];
+  const bestSteps = new Int8Array(GRID_CELL_COUNT).fill(127);
+
+  for (const lIdx of localQ) {
+    if (localDist[lIdx] <= 2) {
+      bestSteps[lIdx] = 0;
+      const eIdx = entries.length;
+      entries.push({ idx: lIdx, wallSteps: 0, parentEntry: -1 });
+      buckets[0].push(eIdx);
+    }
+  }
+
+  let targetEntryIdx = -1;
+
+  outer: for (let w = 0; w <= 6; w++) {
+    const bucket = buckets[w];
+    for (let bPtr = 0; bPtr < bucket.length; bPtr++) {
+      const curEntryIdx = bucket[bPtr];
+      const cur = entries[curEntryIdx];
+      const idx = cur.idx;
+
+      if (cur.wallSteps > bestSteps[idx]) continue;
+
+      if (cur.wallSteps >= 1 && isWalkableCode(state.cells[idx]) && localDist[idx] === -1) {
+        targetEntryIdx = curEntryIdx;
+        break outer;
+      }
+
+      const x = idx % GRID_SIZE;
+      const y = (idx - x) / GRID_SIZE;
+
+      for (const dir of ['N', 'S', 'E', 'W'] as Direction[]) {
+        const nx = x + DIR_OFFSETS[dir].x;
+        const ny = y + DIR_OFFSETS[dir].y;
+        if (nx < 3 || nx >= GRID_SIZE - 3 || ny < 3 || ny >= GRID_SIZE - 3) continue;
+
+        const nIdx = cellIndex(nx, ny);
+        const nCode = state.cells[nIdx];
+        if (nCode === CELL_FURNITURE || nCode === CELL_PILLAR) continue;
+
+        if (cur.wallSteps === 0) {
+          if (nCode === CELL_WALL) {
+            if (isStartArea(nx, ny) || state.protectedCells.has(nIdx)) continue;
+            if (!canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, nx, ny, CELL_CORRIDOR)) {
+              continue;
+            }
+            if (bestSteps[nIdx] <= 1) continue;
+            bestSteps[nIdx] = 1;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: 1, parentEntry: curEntryIdx });
+            buckets[1].push(eIdx);
+          }
+        } else {
+          if (isWalkableCode(nCode)) {
+            if (localDist[nIdx] !== -1) continue;
+            if (bestSteps[nIdx] <= cur.wallSteps) continue;
+            bestSteps[nIdx] = cur.wallSteps;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: cur.wallSteps, parentEntry: curEntryIdx });
+            buckets[cur.wallSteps].push(eIdx);
+          } else if (nCode === CELL_WALL && cur.wallSteps < 6) {
+            if (isStartArea(nx, ny) || state.protectedCells.has(nIdx)) continue;
+            if (!canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, nx, ny, CELL_CORRIDOR)) {
+              continue;
+            }
+            const nextW = cur.wallSteps + 1;
+            if (bestSteps[nIdx] <= nextW) continue;
+            bestSteps[nIdx] = nextW;
+            const eIdx = entries.length;
+            entries.push({ idx: nIdx, wallSteps: nextW, parentEntry: curEntryIdx });
+            buckets[nextW].push(eIdx);
+          }
+        }
+      }
+    }
+  }
+
+  if (targetEntryIdx === -1) return false;
+
+  const fullPath: number[] = [];
+  let ptr = targetEntryIdx;
+  while (ptr !== -1) {
+    fullPath.push(entries[ptr].idx);
+    ptr = entries[ptr].parentEntry;
+  }
+  fullPath.reverse();
+  return carveDugPathWithWidth(state, fullPath, true, dirtyCollector);
+}
+
+// -----------------------------------------------------------------
 // RULE 5: FRONTIER LEAF LIST + SYNC (<= 28) / BACKGROUND (<= 40) EXPANSION
 // -----------------------------------------------------------------
 export function rebuildFrontierLeaves(
@@ -2862,7 +3665,7 @@ export interface FrontierStepSummary {
  * Maintains the frontier leaf list (rebuilds only when entering a new cell) and:
  * - Synchronously expands all frontier leaves within EXPAND_NOW (28) in a loop until none remain.
  * - Background-expands at most 1 frontier leaf in (28, GROW_RADIUS (40)] per frame.
- * - Marks blocked leaves deadEnd = true and reports non-silent failedReasons.
+ * - Marks blocked leaves deadEnd = true only after loop dig fallback also fails, emitting non-silent failedReasons.
  */
 export function stepFrontierExpansion(
   state: GeneratedMapState,
@@ -2905,7 +3708,7 @@ export function stepFrontierExpansion(
     if (!foundNearId) break;
 
     const res = expandLeafNodeAtRuntime(state, foundNearId, { x: pcx, y: pcy });
-    if (res.expandedNodesCount > 0) {
+    if (res.expandedNodesCount > 0 || res.worldDirty) {
       summary.syncExpanded += res.expandedNodesCount;
       summary.newEdges.push(...res.newEdges);
       summary.newNodes.push(...res.newNodes);
@@ -2926,7 +3729,7 @@ export function stepFrontierExpansion(
     const d = Math.hypot(n.x - playerX, n.y - playerY);
     if (d > EXPAND_NOW && d <= GROW_RADIUS) {
       const res = expandLeafNodeAtRuntime(state, id, { x: pcx, y: pcy });
-      if (res.expandedNodesCount > 0) {
+      if (res.expandedNodesCount > 0 || res.worldDirty) {
         summary.backgroundExpanded += res.expandedNodesCount;
         summary.newEdges.push(...res.newEdges);
         summary.newNodes.push(...res.newNodes);
@@ -3007,6 +3810,8 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
       deadEndNodesCount: 0,
       sealedNodesCount: 0,
       repairedCellsCount: 0,
+      pocketCellsCount: 0,
+      pocketSharePct: 0,
       exitReachable: false,
       allNodesReachable: true,
     },
@@ -3030,7 +3835,7 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
     connectedEdges: [],
   };
 
-  // Phase 1: Topological graph & stamps (bit-exact RNG sequence for seed 849204214 -> 71/70/24)
+  // Phase 1: Topological graph & stamps
   const rng = new SeededRandom(resolvedConfig.seed);
   const queue: string[] = ['start'];
   let spawnedCount = 0;
@@ -3054,7 +3859,11 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
         queue.push(resultNodeId);
 
         if (spawnedCount % 5 === 0) {
-          placeStructureStampInCellPhase(state, resultNodeId, rng);
+          const room = placeStructureStampInCellPhase(state, resultNodeId, rng);
+          if (room) {
+            const exitRes = attachRoomExit(state, resultNodeId, rng, queue);
+            if (exitRes) spawnedCount++;
+          }
         }
       }
     }
@@ -3079,7 +3888,10 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
   );
   leafNodes.forEach((leaf, idx) => {
     if (idx % 2 === 0) {
-      placeStructureStampInCellPhase(state, leaf.id, rng);
+      const room = placeStructureStampInCellPhase(state, leaf.id, rng);
+      if (room) {
+        attachRoomExit(state, leaf.id, rng);
+      }
     }
   });
 
@@ -3149,6 +3961,13 @@ export function generateProceduralMap(config: GeneratorConfig): GeneratedMapStat
   }
 
   enforceFinalCellsReachability(state);
+  rebuildFrontierLeaves(state, START_X, START_Y);
+
+  // Phase 4: Loop pass (up to 40 rounds) to eliminate dead-end pockets via Tarjan articulation points
+  const loopRng = new SeededRandom((resolvedConfig.seed ^ 0x517cc1b7) >>> 0);
+  runLoopPass(state, loopRng, 40, false);
+
+  enforceFinalCellsReachability(state);
   syncCellGridFromCells(state);
   rebuildFrontierLeaves(state, START_X, START_Y);
   state.telemetry = computeTelemetry(state);
@@ -3205,6 +4024,19 @@ export function expandLeafNodeAtRuntime(
         );
         if (roomAttached) {
           newRooms.push(roomAttached);
+          const exitRes = attachRoomExit(
+            state,
+            resNodeId,
+            expansionRng,
+            undefined,
+            playerCell,
+            true
+          );
+          if (exitRes) {
+            newNodes.push(exitRes.node);
+            newEdges.push(exitRes.edge);
+            expandedNodesCount++;
+          }
         }
       }
     }
@@ -3213,6 +4045,26 @@ export function expandLeafNodeAtRuntime(
   node.isExpanded = true;
 
   if (expandedNodesCount === 0) {
+    // Part 1 Rule 3: Runtime fallback — try digging a <= 6-cell loop before marking deadEnd
+    const dugLoop = digLoopFromLeaf(state, node, dirtyIdxSet);
+    if (dugLoop) {
+      enforceFinalCellsReachability(state, playerCell, dirtyIdxSet);
+      syncCellGridFromCells(state);
+      state.telemetry = computeTelemetry(state);
+      const dirtyCells = Array.from(dirtyIdxSet).map((idx) => ({
+        x: idx % GRID_SIZE,
+        y: Math.floor(idx / GRID_SIZE),
+      }));
+      return {
+        expandedNodesCount: 0,
+        newEdges: [],
+        newNodes: [],
+        newRooms: [],
+        dirtyCells,
+        worldDirty: dirtyCells.length > 0,
+      };
+    }
+
     if (node.type === 'leaf') {
       node.deadEnd = true;
     }
@@ -3223,23 +4075,25 @@ export function expandLeafNodeAtRuntime(
       newNodes: [],
       newRooms: [],
       dirtyCells: [],
-      failedReason: `Hoja frontera (${node.x}, ${node.y}) bloqueada: sin pasajes válidos para expandir.`,
+      failedReason: `Hoja frontera (${node.x}, ${node.y}) bloqueada: sin pasajes ni bucles válidos para expandir.`,
       worldDirty: false,
     };
   }
 
-  // Paint newly grown edges, nodes, and rooms into cells (respecting seenBits!)
+  // Paint newly grown edges (with CORRIDOR_WIDTH = 2 band), nodes, and rooms into cells (respecting seenBits!)
   for (const edge of newEdges) {
     for (const c of edge.cells) {
-      const idx = cellIndex(c.x, c.y);
-      state.protectedCells.add(idx);
-      if (
-        !isStartArea(c.x, c.y) &&
-        state.cells[idx] === CELL_WALL &&
-        canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, c.x, c.y, CELL_CORRIDOR)
-      ) {
-        state.cells[idx] = CELL_CORRIDOR;
-        dirtyIdxSet.add(idx);
+      for (const bc of getCorridorBandCells(c.x, c.y, edge.direction)) {
+        const idx = cellIndex(bc.x, bc.y);
+        state.protectedCells.add(idx);
+        if (
+          !isStartArea(bc.x, bc.y) &&
+          state.cells[idx] === CELL_WALL &&
+          canMutateCellWithoutViolatingSeen(state.cells, state.seenBits, bc.x, bc.y, CELL_CORRIDOR)
+        ) {
+          state.cells[idx] = CELL_CORRIDOR;
+          dirtyIdxSet.add(idx);
+        }
       }
     }
   }
@@ -3349,6 +4203,7 @@ export function computeTelemetry(state: GeneratedMapState): GeneratorTelemetry {
   );
   const exitNode = state.exitNodeId ? state.nodes[state.exitNodeId] : null;
   const exitReachable = exitNode ? visited[cellIndex(exitNode.x, exitNode.y)] === 1 : false;
+  const pocketMetrics = measurePocketMetrics(state);
 
   return {
     totalNodes: nodes.length,
@@ -3363,6 +4218,8 @@ export function computeTelemetry(state: GeneratedMapState): GeneratorTelemetry {
     deadEndNodesCount,
     sealedNodesCount,
     repairedCellsCount: state.repairedCellsCount,
+    pocketCellsCount: pocketMetrics.pocketCellsCount,
+    pocketSharePct: pocketMetrics.pocketSharePct,
     exitReachable,
     allNodesReachable,
   };
